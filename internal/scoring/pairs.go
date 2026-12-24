@@ -2,7 +2,10 @@
 // Bradley–Terry score model that combines every run of a metric.
 package scoring
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // NumPairs is n choose 2.
 func NumPairs(n int) uint64 {
@@ -76,6 +79,91 @@ func (p Perm) round(x uint64) uint64 {
 		l, r = r, l^(splitmix(r^k)&p.mask)
 	}
 	return l<<p.half | r
+}
+
+// Index is the inverse of At.
+func (p Perm) Index(y uint64) uint64 {
+	x := y
+	for {
+		l, r := x>>p.half, x&p.mask
+		for i := len(p.keys) - 1; i >= 0; i-- {
+			l, r = r^(splitmix(l^p.keys[i])&p.mask), l
+		}
+		x = l<<p.half | r
+		if x < p.m {
+			return x
+		}
+	}
+}
+
+// walk finds a run's next pair whose images are both still in the library.
+type walk struct {
+	n    int
+	seed int64
+	perm Perm
+	// active reports whether the images at two ordinals are.
+	active func(i, j int) (bool, error)
+	// all returns the ordinals of every image that is.
+	all func() ([]int, error)
+
+	in     []bool   // by ordinal, once all was called
+	places []uint64 // the positions of the pairs left, sorted, when they are few
+}
+
+func (w *walk) pair(pos int64) (left, right int) {
+	i, j := PairAt(w.perm.At(uint64(pos)))
+	if Swap(w.seed, uint64(pos)) {
+		return j, i
+	}
+	return i, j
+}
+
+// next returns the first such position at or after pos, or total. Usually
+// that is pos itself. Once many images have gone, stepping there would take
+// as long as the run has pairs (n²/2), so then the pairs left are looked up
+// instead of looked for.
+func (w *walk) next(pos, total int64) (int64, error) {
+	for tries := 0; pos < total && w.in == nil && w.places == nil; pos++ {
+		ok, err := w.active(w.pair(pos))
+		if err != nil || ok {
+			return pos, err
+		}
+		if tries++; tries < 20 {
+			continue
+		}
+		left, err := w.all()
+		if err != nil {
+			return pos, err
+		}
+		// Stepping takes total/pairs tries on average, looking up takes pairs.
+		if pairs := NumPairs(len(left)); pairs*pairs <= uint64(total) {
+			w.places = make([]uint64, 0, pairs)
+			for a, i := range left {
+				for _, j := range left[a+1:] {
+					w.places = append(w.places, w.perm.Index(PairIndex(i, j)))
+				}
+			}
+			slices.Sort(w.places)
+		} else {
+			w.in = make([]bool, w.n)
+			for _, i := range left {
+				w.in[i] = true
+			}
+		}
+	}
+	if w.places != nil {
+		k, _ := slices.BinarySearch(w.places, uint64(pos))
+		if k == len(w.places) {
+			return total, nil
+		}
+		return int64(w.places[k]), nil
+	}
+	for ; pos < total; pos++ {
+		if i, j := w.pair(pos); w.in[i] && w.in[j] {
+			return pos, nil
+		}
+	}
+	return total, nil
 }
 
 func splitmix(z uint64) uint64 {

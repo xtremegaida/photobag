@@ -271,7 +271,7 @@ func (s Sort) SQL(alias string) (join string, order string, args []any) {
 			"sc.score IS NULL, sc.score" + d + ", " + a + "id", []any{s.MetricID}
 	case SortRandom:
 		// Deterministic shuffle per seed so paging is stable.
-		return "", "((" + a + "id * 2654435761 + ?) % 4294967291)", []any{s.Seed}
+		return "", "pb_shuffle(" + a + "id, ?), " + a + "id", []any{s.Seed}
 	}
 	return "", a + "imported_at" + dir + ", " + a + "id" + dir, nil
 }

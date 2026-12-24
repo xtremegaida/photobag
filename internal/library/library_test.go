@@ -130,6 +130,24 @@ func TestQueries(t *testing.T) {
 	if len(r1) != len(r2) || r1[0] != r2[0] || r1[len(r1)-1] != r2[len(r2)-1] {
 		t.Error("random sort must be stable per seed")
 	}
+	// Another seed is another order, not the same one begun elsewhere.
+	next := func(seed int64) map[int64]int64 {
+		ids, _ := library.ListIDs(ctx, b, query.ImageQuery{}, query.Sort{Field: query.SortRandom, Seed: seed})
+		m := map[int64]int64{}
+		for i, id := range ids {
+			m[id] = ids[(i+1)%len(ids)]
+		}
+		return m
+	}
+	same, a, z := 0, next(1), next(2)
+	for id := range a {
+		if a[id] == z[id] {
+			same++
+		}
+	}
+	if same > len(a)/2 {
+		t.Errorf("%d of %d images are followed by the same image under another seed", same, len(a))
+	}
 	if err := (query.Sort{Field: query.SortScore}).Validate(); err == nil {
 		t.Error("score sort without metric should not validate")
 	}
@@ -204,6 +222,29 @@ func TestTagRenameMerge(t *testing.T) {
 	n, _ := library.Count(ctx, b, query.ImageQuery{TagsAll: []string{"VACATION"}})
 	if n != 3+6 {
 		t.Errorf("merged tag count %d", n)
+	}
+	// Images in the trash do not count.
+	count := func() (n int) {
+		tags, err := library.ListTags(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tg := range tags {
+			if tg.ID == holiday {
+				n = int(tg.Count)
+			}
+		}
+		return n
+	}
+	before := count()
+	if _, err := library.Trash(ctx, b, []int64{byPath["misc/sky.jpg"]}); err != nil {
+		t.Fatal(err)
+	}
+	if after := count(); before != 3+6 || after != before-1 {
+		t.Errorf("tag counts %d, then %d with an image in the trash", before, after)
+	}
+	if _, err := library.Restore(ctx, b, []int64{byPath["misc/sky.jpg"]}); err != nil {
+		t.Fatal(err)
 	}
 	im, _ := library.GetImage(ctx, b, byPath["misc/sky.jpg"])
 	if len(im.Tags) != 1 || im.Tags[0] != "Vacation" {

@@ -105,12 +105,15 @@ func EmptyTrash(ctx context.Context, b *bag.Bag, ids []int64) (PurgeResult, erro
 			new_blob_id = NULL WHERE status IN ('pending', 'ready') AND image_id IN (SELECT id FROM temp.purge_ids)`); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(size), 0) FROM blobs
-			WHERE `+UnusedBlob).Scan(&r.BlobsFreed, &r.BytesFreed); err != nil {
+		// The inner SELECT reads an index; a plain DELETE would read a page
+		// of every original in the bag.
+		freed, err := QueryIDs(ctx, tx, `DELETE FROM blobs WHERE id IN (SELECT id FROM blobs WHERE `+UnusedBlob+`) RETURNING size`)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE `+UnusedBlob); err != nil {
-			return err
+		r.BlobsFreed = len(freed)
+		for _, size := range freed {
+			r.BytesFreed += size
 		}
 		return MarkAllMetricsDirty(ctx, tx)
 	})

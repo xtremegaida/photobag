@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -206,5 +207,14 @@ func TestGlobAndLabels(t *testing.T) {
 	}
 	if !Contains("1girl, long_hair, SMILE", "Long Hair") || !Contains("Straße", "STRASSE") || Contains("cat", "dog") {
 		t.Error("Contains should fold case and treat _ as a space")
+	}
+	// The shortcut for ASCII must agree with full folding.
+	for _, text := range []string{"", "Blue_Eyes, red CAR", "café NOIR", "\u212Aelvin scale", "ﬁne print", "a_b"} {
+		for _, term := range []string{"", "blue eyes", "CAR", "_", "é", "É", "kelvin", "FINE", "\u212A", "a b", "zzz"} {
+			want := strings.Contains(searchForm(text), searchForm(term))
+			if got := Contains(text, term); got != want {
+				t.Errorf("Contains(%q, %q) = %v, want %v", text, term, got, want)
+			}
+		}
 	}
 }

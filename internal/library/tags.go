@@ -80,7 +80,7 @@ func SetSourceTags(ctx context.Context, tx *sql.Tx, imageID int64, source string
 		return err
 	}
 	keep, _ := json.Marshal(ids)
-	removed, err := queryIDs(ctx, tx, `DELETE FROM image_tags WHERE image_id = ? AND source = ?
+	removed, err := QueryIDs(ctx, tx, `DELETE FROM image_tags WHERE image_id = ? AND source = ?
 		AND tag_id NOT IN (SELECT value FROM json_each(?)) RETURNING tag_id`, imageID, source, string(keep))
 	if err != nil {
 		return err
@@ -94,7 +94,8 @@ func SetSourceTags(ctx context.Context, tx *sql.Tx, imageID int64, source string
 	return deleteUnusedTags(ctx, tx, removed)
 }
 
-func queryIDs(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]int64, error) {
+// QueryIDs returns the one integer column that q selects.
+func QueryIDs(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -127,7 +128,7 @@ func deleteUnusedTags(ctx context.Context, tx *sql.Tx, ids []int64) error {
 func RemoveSourceTags(ctx context.Context, b *bag.Bag, source string) (int, error) {
 	n := 0
 	err := b.Tx(ctx, func(tx *sql.Tx) error {
-		ids, err := queryIDs(ctx, tx, "DELETE FROM image_tags WHERE source = ? RETURNING tag_id", source)
+		ids, err := QueryIDs(ctx, tx, "DELETE FROM image_tags WHERE source = ? RETURNING tag_id", source)
 		if err != nil {
 			return err
 		}
@@ -169,11 +170,15 @@ func RemoveTags(ctx context.Context, b *bag.Bag, imageIDs []int64, names []strin
 
 // ListTags returns all tags with the number of active images carrying them.
 func ListTags(ctx context.Context, b *bag.Bag) ([]Tag, error) {
-	rows, err := b.R.QueryContext(ctx, `SELECT t.id, t.name, count(i.id), count(CASE WHEN it.source IS NOT NULL THEN i.id END)
+	// Counted from the index alone: looking up each link's image takes
+	// seconds with a million links. Few images are out of the library (a
+	// purged one has deleted_at too, and no tags).
+	rows, err := b.R.QueryContext(ctx, `SELECT t.id, t.name, COALESCE(c.n, 0), COALESCE(c.auto, 0)
 		FROM tags t
-		LEFT JOIN image_tags it ON it.tag_id = t.id
-		LEFT JOIN images i ON i.id = it.image_id AND i.deleted_at IS NULL AND i.purged_at IS NULL
-		GROUP BY t.id ORDER BY t.name COLLATE NOCASE`)
+		LEFT JOIN (SELECT tag_id, count(*) AS n, count(source) AS auto FROM image_tags
+			WHERE image_id NOT IN (SELECT id FROM images WHERE deleted_at IS NOT NULL)
+			GROUP BY tag_id) c ON c.tag_id = t.id
+		ORDER BY t.name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}

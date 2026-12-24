@@ -350,31 +350,39 @@ func (s *Service) Next(ctx context.Context, runID int64) (*Pair, error) {
 		if err != nil {
 			return err
 		}
-		perm := NewPerm(uint64(total), uint64(seed))
 		start := pos
-		out = &Pair{}
-		for pos < total {
-			i, j := PairAt(perm.At(uint64(pos)))
-			if Swap(seed, uint64(pos)) {
-				i, j = j, i
-			}
+		out = &Pair{Upcoming: []IDPair{}}
+		w := walk{n: len(ids), seed: seed, perm: NewPerm(uint64(total), uint64(seed))}
+		w.active = func(i, j int) (bool, error) {
 			var active int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM images WHERE id IN (?, ?)
-				AND deleted_at IS NULL AND purged_at IS NULL`, ids[i], ids[j]).Scan(&active); err != nil {
+			err := tx.QueryRowContext(ctx, `SELECT count(*) FROM images WHERE id IN (?, ?)
+				AND deleted_at IS NULL AND purged_at IS NULL`, ids[i], ids[j]).Scan(&active)
+			return active == 2, err
+		}
+		w.all = func() ([]int, error) {
+			ords, err := library.QueryIDs(ctx, tx, `SELECT r.ord FROM score_run_images r JOIN images i ON i.id = r.image_id
+				WHERE r.run_id = ? AND i.deleted_at IS NULL AND i.purged_at IS NULL`, runID)
+			out := make([]int, len(ords))
+			for k, o := range ords {
+				out[k] = int(o)
+			}
+			return out, err
+		}
+		if pos, err = w.next(pos, total); err != nil {
+			return err
+		}
+		if pos < total {
+			l, r := w.pair(pos)
+			out.Pos, out.Left, out.Right = pos, ids[l], ids[r]
+		}
+		for k := pos; len(out.Upcoming) < 3; {
+			if k, err = w.next(k+1, total); err != nil {
 				return err
 			}
-			if active == 2 {
-				out.Pos, out.Left, out.Right = pos, ids[i], ids[j]
+			if k >= total {
 				break
 			}
-			pos++
-		}
-		out.Upcoming = []IDPair{}
-		for k := pos + 1; k < total && k <= pos+3; k++ {
-			l, r := PairAt(perm.At(uint64(k)))
-			if Swap(seed, uint64(k)) {
-				l, r = r, l
-			}
+			l, r := w.pair(k)
 			out.Upcoming = append(out.Upcoming, IDPair{Left: ids[l], Right: ids[r]})
 		}
 		if pos != start || (pos >= total && status != StatusComplete) {

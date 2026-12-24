@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -29,6 +30,52 @@ func TestPermIsBijection(t *testing.T) {
 				}
 				seen[v] = true
 			}
+		}
+	}
+}
+
+// Images leave the library while a run is under way: whatever is left, the
+// next pair must be the one that stepping through all of them would find.
+func TestWalkFindsPairsLeft(t *testing.T) {
+	for _, tc := range []struct{ n, left int }{{60, 60}, {60, 40}, {60, 9}, {60, 2}, {60, 1}, {60, 0}, {400, 20}} {
+		const seed = 11
+		total := int64(NumPairs(tc.n))
+		in := make([]bool, tc.n)
+		var all []int
+		for k := range tc.left {
+			i := k * tc.n / tc.left
+			in[i], all = true, append(all, i)
+		}
+		lookups := 0
+		walker := func() *walk {
+			return &walk{n: tc.n, seed: seed, perm: NewPerm(uint64(total), seed),
+				active: func(i, j int) (bool, error) { lookups++; return in[i] && in[j], nil },
+				all:    func() ([]int, error) { return all, nil }}
+		}
+		var want []int64
+		for p := range total {
+			if i, j := PairForPos(seed, tc.n, uint64(p)); in[i] && in[j] {
+				want = append(want, p)
+			}
+		}
+		var got []int64
+		w := walker()
+		for p, err := w.next(0, total); p < total; p, err = w.next(p+1, total) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, p)
+		}
+		if !slices.Equal(got, want) || len(got) != int(NumPairs(tc.left)) {
+			t.Errorf("%d of %d left: found %d pairs, want %d", tc.left, tc.n, len(got), len(want))
+		}
+		// A new walk that begins in the middle, as every answer makes.
+		lookups = 0
+		if p, _ := walker().next(total/2, total); p < total != (len(want) > 0 && want[len(want)-1] >= total/2) || p < total && !slices.Contains(want, p) {
+			t.Errorf("%d of %d left: from the middle got %d", tc.left, tc.n, p)
+		}
+		if lookups > 20 {
+			t.Errorf("%d of %d left: %d lookups for one step", tc.left, tc.n, lookups)
 		}
 	}
 }
