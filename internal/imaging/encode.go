@@ -481,7 +481,7 @@ func Reencode(f Format, src []byte, o EncodeOptions) (res *Reencoded, err error)
 		return nil, fmt.Errorf("lossless encoding changed pixel values (by up to %d)", maxDiff)
 	}
 	newMeta := ReadMeta(o.Format, out.Data)
-	if out.Result, err = derive(o.Format, got, out.Width, out.Height, newMeta); err != nil {
+	if out.Result, err = derive(o.Format, got, out.Width, out.Height, newMeta, displayICC(o.Format, out.Data)); err != nil {
 		return nil, err
 	}
 	return out, nil

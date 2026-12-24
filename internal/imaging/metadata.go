@@ -235,6 +235,62 @@ func iccSpace(icc []byte) string {
 	return string(icc[16:20])
 }
 
+// iccTag returns the data of one of a profile's tags.
+func iccTag(icc []byte, tag string) []byte {
+	if len(icc) < 132 {
+		return nil
+	}
+	for i, n := 0, binary.BigEndian.Uint32(icc[128:]); uint32(i) < n && 132+12*(i+1) <= len(icc); i++ {
+		e := icc[132+12*i:]
+		if string(e[:4]) != tag {
+			continue
+		}
+		off, size := uint64(binary.BigEndian.Uint32(e[4:])), uint64(binary.BigEndian.Uint32(e[8:]))
+		if off+size > uint64(len(icc)) {
+			return nil
+		}
+		return icc[off : off+size]
+	}
+	return nil
+}
+
+// displayICC returns the profile an RGB rendering of a file needs for its
+// colours to come out right: wide-gamut photos (Display P3, Adobe RGB) look
+// dull without theirs. It is nil when the pixels are sRGB, which is what a
+// picture without a profile is taken for, or when the profile describes
+// something else than RGB, as those pixels were converted on decoding.
+func displayICC(f Format, b []byte) []byte {
+	icc := ReadMetadata(f, b).ICC
+	if iccSpace(icc) != "RGB " {
+		return nil
+	}
+	// Descriptions are ASCII or, in newer profiles, UTF-16.
+	name := bytes.ReplaceAll(iccTag(icc, "desc"), []byte{0}, nil)
+	if bytes.Contains(name, []byte("sRGB")) {
+		return nil
+	}
+	return icc
+}
+
+// jpegWithICC adds a profile to an encoded JPEG, right after its start.
+func jpegWithICC(b, icc []byte) []byte {
+	if len(icc) == 0 || len(b) < 2 {
+		return b
+	}
+	_, segs, err := jpegMetadata(Metadata{ICC: icc})
+	if err != nil {
+		return b
+	}
+	out := make([]byte, 0, len(b)+len(icc)+18*len(segs))
+	out = append(out, b[:2]...)
+	for _, s := range segs {
+		out = append(out, 0xFF, s.Marker)
+		out = binary.BigEndian.AppendUint16(out, uint16(len(s.Data)+2))
+		out = append(out, s.Data...)
+	}
+	return append(out, b[2:]...)
+}
+
 // uprightExif returns EXIF for pixels already turned upright: the
 // orientation tag reads 1, and the embedded thumbnail (still in the old
 // orientation) is unlinked. It returns nil for malformed EXIF.

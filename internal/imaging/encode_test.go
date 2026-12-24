@@ -282,3 +282,79 @@ func TestWebPStudioRange(t *testing.T) {
 		t.Errorf("white %v, black %v, PSNR %.1f", white, black, r.PSNR)
 	}
 }
+
+// namedICC is a profile with a description, padded to size bytes.
+func namedICC(space, name string, size int) []byte {
+	icc := make([]byte, 128, size)
+	copy(icc[16:], space)
+	copy(icc[36:], "acsp")
+	desc := append([]byte("desc\x00\x00\x00\x00\x00\x00\x00\x00"), name...)
+	icc = binary.BigEndian.AppendUint32(icc, 1)
+	icc = append(icc, "desc"...)
+	icc = binary.BigEndian.AppendUint32(icc, 144)
+	icc = binary.BigEndian.AppendUint32(icc, uint32(len(desc)))
+	icc = append(icc, desc...)
+	return append(icc, make([]byte, max(0, size-len(icc)))...)
+}
+
+// Renderings keep the profile of wide-gamut images, whose colours are dull
+// without it.
+func TestRenderingsKeepProfile(t *testing.T) {
+	scene := testimg.JPEG(testimg.Scene(3, 900, 600), 95, testimg.EXIF{Orientation: 6})
+	plain, err := Preview(JPEG, scene, 800)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In UTF-16, as in version 4 profiles.
+	utf16 := "\x00D\x00i\x00s\x00p\x00l\x00a\x00y\x00 \x00P\x003"
+	for _, tc := range []struct {
+		name           string
+		icc            []byte
+		preview, thumb bool
+	}{
+		{"none", nil, false, false},
+		{"wide", namedICC("RGB ", utf16, 560), true, true},
+		{"sRGB", namedICC("RGB ", "sRGB IEC61966-2.1", 3144), false, false},
+		{"sRGB in UTF-16", namedICC("RGB ", "\x00s\x00R\x00G\x00B", 3144), false, false},
+		{"large", namedICC("RGB ", "Scanner", 200_000), true, false},
+		{"CMYK", namedICC("CMYK", "Coated", 900), false, false},
+		{"damaged", []byte("nonsense"), false, false},
+	} {
+		src := scene
+		if tc.icc != nil {
+			src = jpegWithICC(scene, tc.icc)
+			if !bytes.Equal(ReadMetadata(JPEG, src).ICC, tc.icc) {
+				t.Fatalf("%s: the profile did not get into the file", tc.name)
+			}
+		}
+		check := func(what string, f Format, data []byte, err error, has bool) {
+			t.Helper()
+			var want []byte
+			if has {
+				want = tc.icc
+			}
+			if got := ReadMetadata(f, data).ICC; err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s: the %s has a profile of %d bytes, want %d (%v)", tc.name, what, len(got), len(want), err)
+			}
+		}
+		data, err := Preview(JPEG, src, 800)
+		check("preview", JPEG, data, err, tc.preview)
+		a, _ := Decode(JPEG, plain)
+		if b, err := Decode(JPEG, data); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		} else if d, _ := compare(a, b); d != 0 {
+			t.Errorf("%s: pixels changed by up to %d", tc.name, d)
+		}
+		data, _, _, err = Thumbnail(JPEG, src)
+		check("thumbnail", JPEG, data, err, tc.thumb)
+		res, err := Process(JPEG, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(res.Thumb, data) {
+			t.Errorf("%s: importing makes another thumbnail", tc.name)
+		}
+		data, err = UprightPNG(JPEG, src)
+		check("PNG", PNG, data, err, iccSpace(tc.icc) == "RGB ")
+	}
+}

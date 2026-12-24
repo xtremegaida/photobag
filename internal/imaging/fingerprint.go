@@ -12,9 +12,9 @@ import (
 const FingerprintVersion = 1
 
 // RenderVersion changes whenever thumbnails or previews of the same file
-// come out differently (2: lossy WebP decoded in studio range), so browsers
-// drop what they cached.
-const RenderVersion = 2
+// come out differently (2: lossy WebP decoded in studio range; 3: with the
+// colour profile of wide-gamut images), so browsers drop what they cached.
+const RenderVersion = 3
 
 // FlatEnergy is the ACEnergy below which an image counts as "flat" (sky,
 // black frames, blank scans): its pHash bits are mostly noise.

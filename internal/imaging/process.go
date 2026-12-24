@@ -14,6 +14,10 @@ const (
 	ThumbSize      = 400
 	ThumbQuality   = 80
 	PreviewQuality = 85
+	// maxThumbICC is the largest colour profile put in a thumbnail. Those of
+	// cameras and phones take about 500 bytes; scanners' can be many times
+	// the size of the thumbnail.
+	maxThumbICC = 8 << 10
 )
 
 // Result is everything the importer stores about an image.
@@ -42,14 +46,14 @@ func Process(f Format, b []byte) (res *Result, err error) {
 		return nil, err
 	}
 	dw, dh := OrientedSize(w, h, meta.Orientation)
-	return derive(f, img, dw, dh, meta)
+	return derive(f, img, dw, dh, meta, displayICC(f, b))
 }
 
 // derive makes the thumbnail and thumbprint of a decoded image whose
-// display size is dw×dh.
-func derive(f Format, img image.Image, dw, dh int, meta Meta) (*Result, error) {
+// display size is dw×dh and whose colours need the profile icc, if any.
+func derive(f Format, img image.Image, dw, dh int, meta Meta, icc []byte) (*Result, error) {
 	work := Orient(Downscale(img, WorkingSize), meta.Orientation)
-	thumb, tw, th, err := encodeThumb(work)
+	thumb, tw, th, err := encodeThumb(work, icc)
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +70,16 @@ func derive(f Format, img image.Image, dw, dh int, meta Meta) (*Result, error) {
 }
 
 // encodeThumb makes the thumbnail JPEG of an oriented working image.
-func encodeThumb(work *image.RGBA) (data []byte, w, h int, err error) {
+func encodeThumb(work *image.RGBA, icc []byte) (data []byte, w, h int, err error) {
 	thumb := Resize(work, ThumbSize)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, thumb, &jpeg.Options{Quality: ThumbQuality}); err != nil {
 		return nil, 0, 0, err
 	}
-	return buf.Bytes(), thumb.Rect.Dx(), thumb.Rect.Dy(), nil
+	if len(icc) > maxThumbICC {
+		icc = nil
+	}
+	return jpegWithICC(buf.Bytes(), icc), thumb.Rect.Dx(), thumb.Rect.Dy(), nil
 }
 
 // Thumbnail makes only the thumbnail of an image, the way Process does,
@@ -83,7 +90,7 @@ func Thumbnail(f Format, b []byte) (data []byte, w, h int, err error) {
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return encodeThumb(work)
+	return encodeThumb(work, displayICC(f, b))
 }
 
 // Identify names the format of image bytes already in a bag. They were
@@ -118,7 +125,14 @@ func UprightPNG(f Format, b []byte) (data []byte, err error) {
 	if err := enc.Encode(&buf, orientAny(img, ReadMeta(f, b).Orientation)); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	icc, want := ReadMetadata(f, b).ICC, "RGB "
+	if gray(img) {
+		want = "GRAY"
+	}
+	if iccSpace(icc) != want {
+		icc = nil
+	}
+	return pngWithMetadata(buf.Bytes(), Metadata{ICC: icc}), nil
 }
 
 // Preview renders an oriented JPEG whose long side is at most maxSide.
@@ -134,5 +148,5 @@ func Preview(f Format, b []byte, maxSide int) (data []byte, err error) {
 	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: PreviewQuality}); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return jpegWithICC(buf.Bytes(), displayICC(f, b)), nil
 }
