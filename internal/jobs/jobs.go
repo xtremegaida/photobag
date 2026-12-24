@@ -104,13 +104,11 @@ func (m *Manager) loop(q chan *entry) {
 	for {
 		select {
 		case <-m.ctx.Done():
-			m.mu.Lock()
-			for _, e := range m.entries {
-				e.cancel()
-			}
-			m.mu.Unlock()
 			return
 		case e := <-q:
+			if m.ctx.Err() != nil {
+				return // stopping: do not start what was queued
+			}
 			m.run(e)
 		}
 	}
@@ -188,7 +186,7 @@ func (m *Manager) Submit(kind, title string, fn Func) Job {
 func (m *Manager) SubmitTo(lane, kind, title string, fn Func) Job {
 	var b [6]byte
 	rand.Read(b[:])
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(m.ctx) // ending the manager stops running jobs
 	e := &entry{
 		job:  Job{ID: hex.EncodeToString(b[:]), Kind: kind, Title: title, Status: Queued, CreatedAt: time.Now().UnixMilli()},
 		lane: lane, fn: fn, ctx: ctx, cancel: cancel,

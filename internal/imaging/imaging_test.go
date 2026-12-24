@@ -2,6 +2,8 @@ package imaging
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -266,5 +268,93 @@ func BenchmarkProcess12MP(b *testing.B) {
 		if _, err := Process(JPEG, data); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// paddedChunk is a RIFF chunk, without the padding byte when pad is false.
+func paddedChunk(typ string, data []byte, pad bool) []byte {
+	b := binary.LittleEndian.AppendUint32([]byte(typ), uint32(len(data)))
+	b = append(b, data...)
+	if pad && len(data)%2 == 1 {
+		b = append(b, 0)
+	}
+	return b
+}
+
+// animatedWebP wraps one frame's chunks in an animated WebP file whose
+// slice has no spare capacity, as a file read from disk or the bag may have.
+func animatedWebP(w, h int, frameChunks []byte) []byte {
+	anmf := make([]byte, 16)
+	put24(anmf[6:], w)
+	put24(anmf[9:], h)
+	vp8x := make([]byte, 10)
+	vp8x[0] = 1 << 1 // animation
+	put24(vp8x[4:], w)
+	put24(vp8x[7:], h)
+	body := append([]byte("WEBP"), paddedChunk("VP8X", vp8x, true)...)
+	body = append(body, paddedChunk("ANIM", make([]byte, 6), true)...)
+	body = append(body, paddedChunk("ANMF", append(anmf, frameChunks...), false)...)
+	b := binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body)))
+	b = append(b, body...)
+	return b[:len(b):len(b)]
+}
+
+// The last chunk of an animation frame may lack its padding byte; that used
+// to panic, which ended the whole program during an import.
+func TestAnimatedWebPWithoutPadding(t *testing.T) {
+	still := readFixture(t, "still_lossy.webp")
+	if string(still[12:16]) != "VP8 " {
+		t.Fatalf("fixture starts with %q", still[12:16])
+	}
+	vp8 := still[20 : 20+binary.LittleEndian.Uint32(still[16:])]
+	if len(vp8)%2 == 0 {
+		vp8 = append(bytes.Clone(vp8), 0) // trailing bytes are ignored
+	}
+	r, err := Process(WebP, animatedWebP(64, 48, paddedChunk("VP8 ", vp8, false)))
+	if err != nil || r.Width != 64 || r.Height != 48 {
+		t.Fatalf("a good frame without padding: %+v %v", r, err)
+	}
+	junk := animatedWebP(64, 48, paddedChunk("VP8 ", []byte("junk!"), false))
+	if _, err := Process(WebP, junk); err == nil {
+		t.Error("junk was decoded")
+	}
+	for n := range junk {
+		Process(WebP, junk[:n:n])
+	}
+}
+
+// A lossy frame with transparency needs its size in the rebuilt header.
+func TestAnimatedWebPLossyAlpha(t *testing.T) {
+	still := readFixture(t, "alpha_lossy.webp")
+	want, err := Working(WebP, still)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chunks []byte
+	for i := 12; i+8 <= len(still); {
+		n := int(binary.LittleEndian.Uint32(still[i+4:]))
+		if typ := string(still[i : i+4]); typ == "ALPH" || typ == "VP8 " {
+			chunks = append(chunks, paddedChunk(typ, still[i+8:i+8+n], true)...)
+		}
+		i += 8 + n + n&1
+	}
+	got, err := Working(WebP, animatedWebP(64, 48, chunks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
+		t.Error("the first frame differs from the same image as a still")
+	}
+}
+
+func TestCaughtTurnsPanicsIntoErrors(t *testing.T) {
+	err := func() (err error) {
+		defer caught(&err)
+		var b []byte
+		_ = b[len(b)]
+		return nil
+	}()
+	if !errors.Is(err, ErrDecoder) {
+		t.Errorf("got %v", err)
 	}
 }

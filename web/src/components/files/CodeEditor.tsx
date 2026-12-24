@@ -33,8 +33,11 @@ import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } fro
 export interface EditorHandle {
   /** The text, with LF line breaks. */
   text(): string;
-  /** Takes the text as it is now as saved: it no longer counts as a change. */
-  markSaved(): void;
+  /**
+   * Takes this text as the saved one, which later changes are compared with.
+   * It is what was sent: more may have been typed while it was being saved.
+   */
+  markSaved(text: string): void;
   focus(): void;
 }
 
@@ -311,12 +314,13 @@ export default function CodeEditor({
     handle,
     () => ({
       text: () => view.current?.state.doc.toString() ?? "",
-      markSaved: () => {
+      markSaved: (text) => {
         if (!view.current) return;
-        saved.current = view.current.state.doc;
-        if (dirty.current) {
-          dirty.current = false;
-          calls.current.onDirty?.(false);
+        saved.current = asDoc(text);
+        const d = !view.current.state.doc.eq(saved.current);
+        if (d !== dirty.current) {
+          dirty.current = d;
+          calls.current.onDirty?.(d);
         }
       },
       focus: () => view.current?.focus(),

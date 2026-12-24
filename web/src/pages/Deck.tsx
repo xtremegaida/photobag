@@ -277,6 +277,7 @@ export function DeckPage() {
     });
   }, [ids]);
 
+  const onOpen = useCallback((i: number) => setOpen(ids[i] ?? null), [ids]);
   const onSelect = useCallback(
     (x: number, e: { shiftKey: boolean }) => {
       setSelected((s) => {
@@ -473,7 +474,7 @@ export function DeckPage() {
               </EmptyState>
             </Center>
           ) : (
-            <DeckGrid ids={ids} size={size} selected={selected} onSelect={onSelect} onOpen={setOpen} onMove={onMove} />
+            <DeckGrid ids={ids} size={size} selected={selected} onSelect={onSelect} onOpen={onOpen} onMove={onMove} />
           )}
         </Stack>
         {wide && (
@@ -492,9 +493,8 @@ export function DeckPage() {
       )}
       <Lightbox
         ids={ids}
-        index={open}
-        onIndex={setOpen}
-        onClose={() => setOpen(null)}
+        open={open}
+        setOpen={setOpen}
         onPlay={(i) => start({ deck: deck.id, start: i })}
       />
       <AddImages deck={deck} opened={adding} onClose={() => setAdding(false)} />

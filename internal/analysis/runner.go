@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -143,7 +146,35 @@ func MakePlan(ctx context.Context, b *bag.Bag, s Settings, opts Options) (*Plan,
 		}
 	}
 	p.Todo = len(p.work)
+	p.work = spread(p.work)
 	return p, nil
+}
+
+// spread orders work (oldest image first) so that images which fail every
+// time cannot hold up the rest: they are still missing a result, so they
+// would come first in each later job, which then gives up before it gets to
+// the images added since. It takes turns between the newest image left and
+// a random one.
+func spread(w []work) []work {
+	out := make([]work, 0, len(w))
+	taken := make([]bool, len(w))
+	take := func(i int) {
+		if !taken[i] {
+			taken[i] = true
+			out = append(out, w[i])
+		}
+	}
+	newest := len(w) - 1
+	for _, r := range rand.Perm(len(w)) {
+		for newest >= 0 && taken[newest] {
+			newest--
+		}
+		if newest >= 0 {
+			take(newest)
+		}
+		take(r)
+	}
+	return out
 }
 
 // Progress of an analysis job.
@@ -280,7 +311,11 @@ func (a *analyser) existing() []string {
 func (a *analyser) parse(pipeline, reply string, o *Outcome) error {
 	switch pipeline {
 	case library.PipelineOCR:
-		o.Text = parseOCR(reply)
+		t, err := parseOCR(reply)
+		if err != nil {
+			return err
+		}
+		o.Text = t
 	case library.PipelineCaption:
 		t, err := parseCaption(reply)
 		if err != nil {
@@ -309,11 +344,20 @@ func (a *analyser) parse(pipeline, reply string, o *Outcome) error {
 
 // run sends one image through one pipeline. A model reply that does not
 // parse is answered with a hint once.
-func (a *analyser) run(ctx context.Context, pipeline string, img []byte) (*Outcome, error) {
+func (a *analyser) run(ctx context.Context, pipeline string, img []byte) (o *Outcome, err error) {
+	defer func() {
+		// Replies are parsed on goroutines nothing else recovers: one that
+		// trips a bug must fail alone, not end the process.
+		if p := recover(); p != nil {
+			slog.Error("analysis panicked", "pipeline", pipeline, "panic", p, "stack", string(debug.Stack()))
+			err = &ParseError{Msg: fmt.Sprintf("the reply could not be handled (%v)", p)}
+			o = &Outcome{Pipeline: pipeline, Model: a.s.Model, Error: err.Error()}
+		}
+	}()
 	if a.s.UsesTagger(pipeline) {
 		return a.runTagger(ctx, img)
 	}
-	o := &Outcome{Pipeline: pipeline, Model: a.s.Model}
+	o = &Outcome{Pipeline: pipeline, Model: a.s.Model}
 	msgs := []llm.Message{
 		{Role: "system", Text: a.s.system()},
 		{Role: "user", Text: a.s.Prompt(pipeline, a.existing()), Images: [][]byte{img}},
@@ -335,12 +379,16 @@ func (a *analyser) run(ctx context.Context, pipeline string, img []byte) (*Outco
 		err = a.parse(pipeline, r.Text, o)
 		var pe *ParseError
 		if err != nil && errors.As(err, &pe) && pe.Hint != "" && attempt == 0 {
-			msgs = append(msgs, llm.Message{Role: "assistant", Text: r.Text}, llm.Message{Role: "user", Text: pe.Hint})
+			if strings.TrimSpace(r.Text) == "" {
+				msgs[1].Text += "\n\n" + pe.Hint // services refuse empty turns
+			} else {
+				msgs = append(msgs, llm.Message{Role: "assistant", Text: r.Text}, llm.Message{Role: "user", Text: pe.Hint})
+			}
 			continue
 		}
 		if err != nil {
 			o.Error = fmt.Sprintf("%v (reply: %q)", err, truncate(r.Text, 200))
-			return o, errors.New(o.Error)
+			return o, &ParseError{Msg: o.Error}
 		}
 		if pipeline == library.PipelineCategory && len(a.cats) == 0 {
 			a.mu.Lock()
@@ -388,6 +436,33 @@ func PrepareImage(ctx context.Context, b *bag.Bag, id int64, size int) ([]byte, 
 // isFatal reports errors that will recur on every request.
 func isFatal(err error) bool { return llm.IsFatal(err) || tagger.IsFatal(err) }
 
+// unusable reports errors about one image: the model or tagger answered,
+// but refused the image or gave a reply that makes no sense. They say
+// little about the next image, unlike a service that is down.
+func unusable(err error) bool {
+	var pe *ParseError
+	var me *llm.Error
+	var te *tagger.Error
+	switch {
+	case errors.As(err, &pe):
+		return true
+	case errors.As(err, &me):
+		return !llm.IsServiceError(err)
+	case errors.As(err, &te):
+		return !tagger.IsServiceError(err)
+	}
+	return false // a failed database write, say
+}
+
+// When a job gives up: a service failing its first requests, or many in a
+// row later; or answering, but with nothing usable from the start (the
+// wrong model or prompt).
+const (
+	maxFirstFailures = 5
+	maxFailuresInRow = 25
+	maxFirstUnusable = 10
+)
+
 // Run executes a plan (see MakePlan) with the given clients.
 func Run(ctx context.Context, b *bag.Bag, s Settings, clients Clients, plan *Plan, opts Options, progress func(Progress)) (*Report, error) {
 	if progress == nil {
@@ -433,9 +508,9 @@ func Run(ctx context.Context, b *bag.Bag, s Settings, clients Clients, plan *Pla
 	// The circuit breaker counts per service (keyed by "uses the tagger"),
 	// so a failing tagger is noticed while the model succeeds, and the
 	// other way round.
-	successes, streak := map[bool]int{}, map[bool]int{}
+	successes, streak, useless := map[bool]int{}, map[bool]int{}, map[bool]int{}
 	progress(pr)
-	fail := func(id int64, name, pipeline string, err error) {
+	failed := func(id int64, name, pipeline string, err error) {
 		if ctx.Err() != nil {
 			return // cancelled: not the image's fault
 		}
@@ -446,18 +521,34 @@ func Run(ctx context.Context, b *bag.Bag, s Settings, clients Clients, plan *Pla
 		if len(rep.Failures) < maxFailures {
 			rep.Failures = append(rep.Failures, Failure{ImageID: id, Name: name, Pipeline: pipeline, Error: err.Error()})
 		}
+	}
+	// requestFailed is failed for an image that was sent, and stops the job
+	// when going on looks pointless.
+	requestFailed := func(id int64, name, pipeline string, err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		failed(id, name, pipeline, err)
 		t := s.UsesTagger(pipeline)
-		streak[t]++
 		what := "requests"
 		if t {
 			what = "tagger requests"
 		}
+		if unusable(err) {
+			streak[t] = 0 // it does answer
+			useless[t]++
+			if successes[t] == 0 && useless[t] >= maxFirstUnusable {
+				stop(fmt.Errorf("none of the first %d %s gave a usable result; last error: %v", useless[t], what, err))
+			}
+			return
+		}
+		streak[t]++
 		switch {
 		case isFatal(err):
 			stop(err)
-		case successes[t] == 0 && streak[t] >= 5:
+		case successes[t] == 0 && streak[t] >= maxFirstFailures:
 			stop(fmt.Errorf("the first %d %s failed; last error: %v", streak[t], what, err))
-		case streak[t] >= 25:
+		case streak[t] >= maxFailuresInRow:
 			stop(fmt.Errorf("%d %s in a row failed; last error: %v", streak[t], what, err))
 		}
 	}
@@ -485,7 +576,7 @@ func Run(ctx context.Context, b *bag.Bag, s Settings, clients Clients, plan *Pla
 							pr.Done++
 							rep.Skipped++
 						} else {
-							fail(wk.id, name, p, err)
+							failed(wk.id, name, p, err) // nothing was sent
 						}
 					}
 					progress(pr)
@@ -510,7 +601,7 @@ func Run(ctx context.Context, b *bag.Bag, s Settings, clients Clients, plan *Pla
 					pr.CompletionTokens += int64(o.CompletionTokens)
 					switch {
 					case err != nil:
-						fail(wk.id, name, p, err)
+						requestFailed(wk.id, name, p, err)
 					case stored:
 						pr.Done++
 						pr.Stored++

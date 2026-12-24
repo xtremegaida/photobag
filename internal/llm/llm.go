@@ -122,6 +122,14 @@ func IsFatal(err error) bool {
 	return errors.As(err, &e) && e.Fatal
 }
 
+// IsServiceError reports whether err means the endpoint itself is not
+// working (unreachable, overloaded, failing, misconfigured), rather than
+// that it answered and would not or could not do this one request.
+func IsServiceError(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Fatal || retryable(e.Status))
+}
+
 type contentPart struct {
 	Type     string    `json:"type"`
 	Text     string    `json:"text,omitempty"`
@@ -315,6 +323,8 @@ func statusError(status int, raw []byte) *Error {
 	lower := strings.ToLower(msg)
 	e := &Error{Status: status, Message: msg}
 	switch {
+	case status == http.StatusForbidden && (strings.Contains(lower, "moderat") || strings.Contains(lower, "flagged")):
+		// OpenRouter answers 403 when this one image is refused.
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Fatal = true
 		if msg == "" {

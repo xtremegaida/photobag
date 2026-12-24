@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestEvictsLeastRecentlyUsed(t *testing.T) {
@@ -65,5 +66,38 @@ func TestGetCoalescesAndRetriesCancelled(t *testing.T) {
 	data, _ := c.Get("k", func() ([]byte, error) { calls++; return nil, nil })
 	if string(data) != "made" || calls != 0 {
 		t.Errorf("not cached: %q, %d renders", data, calls)
+	}
+}
+
+func TestPanickingRenderReleasesWaiters(t *testing.T) {
+	c := New(1 << 20)
+	started, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer func() { recover() }()
+		c.Get("k", func() ([]byte, error) {
+			close(started)
+			<-release
+			panic("broken decoder")
+		})
+	}()
+	<-started
+	done := make(chan error, 1)
+	go func() {
+		// Joins the render under way, or makes its own if that has ended.
+		_, err := c.Get("k", func() ([]byte, error) { return nil, errors.New("rendered itself") })
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond) // let it join
+	close(release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a render that panicked was returned as a success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for a render that panicked")
+	}
+	if data, err := c.Get("k", func() ([]byte, error) { return []byte("made"), nil }); string(data) != "made" || err != nil {
+		t.Errorf("the key stays broken: %q %v", data, err)
 	}
 }

@@ -64,15 +64,18 @@ func (c *Cache) Get(key string, render func() ([]byte, error)) ([]byte, error) {
 	c.inflight[key] = f
 	c.mu.Unlock()
 
+	// Should render panic, those waiting for it must still be let go.
+	f.err = errors.New("the render did not finish")
+	defer func() {
+		close(f.done)
+		c.mu.Lock()
+		delete(c.inflight, key)
+		if f.err == nil {
+			c.add(key, f.data)
+		}
+		c.mu.Unlock()
+	}()
 	f.data, f.err = render()
-	close(f.done)
-
-	c.mu.Lock()
-	delete(c.inflight, key)
-	if f.err == nil {
-		c.add(key, f.data)
-	}
-	c.mu.Unlock()
 	return f.data, f.err
 }
 

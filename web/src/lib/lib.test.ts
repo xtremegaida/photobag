@@ -10,6 +10,7 @@ import { defaultSweep, gridLayout, isSeedName, rangeValues, requestFrom, valueCo
 import { eta, formatDuration, formatMillis, notReady, usesTagger } from "./pipelines";
 import { galleryParams, hasFilters, parseGallery } from "./query-url";
 import { rangeBetween, toggled } from "./selection";
+import { placeOf } from "./viewer";
 import {
   DEFAULT_SETTINGS,
   describeSettings,
@@ -22,6 +23,22 @@ import {
   validSettings,
   withDefaults,
 } from "./slideshow";
+
+describe("viewer", () => {
+  it("follows the image, not its position", () => {
+    expect(placeOf([1, 2, 3], 2, 0)).toEqual({ index: 1, prev: 1, next: 3 });
+    // Two new images arrived in front.
+    expect(placeOf([8, 9, 1, 2, 3], 2, 1)).toEqual({ index: 3, prev: 1, next: 3 });
+    expect(placeOf([1, 2, 3], 1, 0)).toEqual({ index: 0, prev: undefined, next: 2 });
+    expect(placeOf([1, 2, 3], 3, 0)).toEqual({ index: 2, prev: 2, next: undefined });
+  });
+  it("goes on from where a removed image was", () => {
+    expect(placeOf([1, 3], 2, 1)).toEqual({ index: -1, prev: 1, next: 3 });
+    expect(placeOf([1, 2], 3, 2)).toEqual({ index: -1, prev: 2, next: undefined });
+    expect(placeOf([1], 9, 7)).toEqual({ index: -1, prev: 1, next: undefined });
+    expect(placeOf([], 9, 0)).toEqual({ index: -1, prev: undefined, next: undefined });
+  });
+});
 
 describe("selection", () => {
   const order = [10, 20, 30, 40, 50];

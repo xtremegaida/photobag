@@ -2,8 +2,11 @@ package analysis
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +29,16 @@ func TestParseOCR(t *testing.T) {
 		"None":                        "",
 		"```\nSTOP\nAll way  \n```":   "STOP\nAll way",
 		"\"EXIT\"":                    "EXIT",
+		`""`:                          "",
 		"No parking\n\nTow away zone": "No parking\n\nTow away zone",
 	} {
-		if got := parseOCR(in); got != want {
-			t.Errorf("parseOCR(%q) = %q, want %q", in, got, want)
+		if got, err := parseOCR(in); got != want || err != nil {
+			t.Errorf("parseOCR(%q) = %q %v, want %q", in, got, err, want)
 		}
+	}
+	var pe *ParseError
+	if _, err := parseOCR(" \n"); !errors.As(err, &pe) || pe.Hint == "" {
+		t.Errorf("an empty reply is not an image without text: %v", err)
 	}
 }
 
@@ -502,9 +510,9 @@ func TestTaggerUnavailable(t *testing.T) {
 	opts := Options{Pipelines: []string{"danbooru"}}
 	clients, _ := s.Clients("", nil, opts.Pipelines)
 	plan, _ := MakePlan(ctx, b, s, opts)
-	// Every request fails: the job stops after the first few.
+	// Every image is refused: the job stops after the first few.
 	rep, err := Run(ctx, b, s, clients, plan, opts, nil)
-	if err == nil || !strings.Contains(rep.Stopped, "the first 5 tagger requests failed") || rep.Failed >= len(ids)+taggerWorkers {
+	if err == nil || !strings.Contains(rep.Stopped, "none of the first 10 tagger requests gave a usable result") || rep.Failed >= len(ids)+taggerWorkers {
 		t.Fatalf("report %+v %v", rep, err)
 	}
 	if check := CheckTagger(ctx, clients.Tagger); check.OK || !strings.Contains(check.Message, "fake failure") || check.TagCount != 10861 {
@@ -515,5 +523,97 @@ func TestTaggerUnavailable(t *testing.T) {
 	rep, err = Run(ctx, b, s, clients, plan, opts, nil)
 	if err == nil || !strings.Contains(rep.Stopped, "the tagger is not available") || rep.Failed != 0 {
 		t.Fatalf("report %+v %v", rep, err)
+	}
+}
+
+// Images the model refuses every time stay without a result, so they are in
+// every later job: they must not keep it from the others.
+func TestRefusedImagesDoNotBlockOthers(t *testing.T) {
+	ctx := context.Background()
+	const bad = 12
+	for name, refusal := range map[string]struct {
+		reply  string
+		status int
+	}{
+		"refused":          {"Invalid image", 400},
+		"moderated":        {"Input was flagged by moderation", 403},
+		"unusable replies": {"", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, ids := setup(t)
+			if len(ids) < bad+3 {
+				t.Fatalf("only %d images", len(ids))
+			}
+			s := Defaults()
+			s.Concurrency = 1
+			refused := map[string]bool{} // the oldest images
+			for _, id := range slices.Sorted(slices.Values(ids))[:bad] {
+				img, err := PrepareImage(ctx, b, id, s.ImageSize)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refused[base64.StdEncoding.EncodeToString(img)] = true
+			}
+			fake := llmtest.New(func(r llmtest.Request) (string, int) {
+				body, _ := json.Marshal(r.Body)
+				for img := range refused {
+					if strings.Contains(string(body), img) {
+						return refusal.reply, refusal.status
+					}
+				}
+				return "A photo.", 0
+			})
+			defer fake.Close()
+			s.Endpoint = fake.URL
+			opts := Options{Pipelines: []string{"caption"}}
+			plan, err := MakePlan(ctx, b, s, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := Run(ctx, b, s, Clients{Model: llm.New(llm.Config{Endpoint: fake.URL})}, plan, opts, nil)
+			if err != nil || rep.Stored == 0 || rep.Stored+rep.Failed != len(ids) || rep.Failed < bad {
+				t.Fatalf("%v %+v", err, rep)
+			}
+		})
+	}
+}
+
+func TestSpreadKeepsAllWork(t *testing.T) {
+	for n := range 12 {
+		var w []work
+		for i := range n {
+			w = append(w, work{id: int64(i + 1)})
+		}
+		got := spread(w)
+		if n > 0 && got[0].id != int64(n) {
+			t.Errorf("%d: starts with %d, not the newest", n, got[0].id)
+		}
+		seen := map[int64]bool{}
+		for _, x := range got {
+			seen[x.id] = true
+		}
+		if len(got) != n || len(seen) != n {
+			t.Errorf("%d: got %v", n, got)
+		}
+	}
+}
+
+func TestEmptyOCRReplyIsNotStored(t *testing.T) {
+	b, ids := setup(t)
+	ctx := context.Background()
+	answers := 0
+	fake := llmtest.New(func(r llmtest.Request) (string, int) {
+		if answers++; answers == 2 && !strings.Contains(r.Prompt, "exactly NO_TEXT") {
+			t.Errorf("the second request does not say what was wrong: %q", r.Prompt)
+		}
+		return "", 0
+	})
+	defer fake.Close()
+	s := Defaults()
+	s.Endpoint = fake.URL
+	c := Clients{Model: llm.New(llm.Config{Endpoint: fake.URL})}
+	out, err := RunOne(ctx, b, s, c, ids[0], []string{"ocr"}, true)
+	if err != nil || len(out) != 1 || out[0].Stored || !strings.Contains(out[0].Error, "empty") || answers != 2 {
+		t.Fatalf("%v %+v after %d requests", err, out, answers)
 	}
 }

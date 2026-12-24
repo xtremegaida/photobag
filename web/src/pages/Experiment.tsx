@@ -218,7 +218,7 @@ export function ExperimentPage() {
       onShowMoved={setShowMoved}
       selected={selected}
       onSelected={setSelected}
-      onOpen={(g) => setOpen(order.indexOf(g))}
+      onOpen={(g) => setOpen(g)}
       onUse={loadRequest}
       selectionBar={bulk || undefined}
     />
@@ -258,7 +258,7 @@ export function ExperimentPage() {
           </Stack>
         </ScrollArea>
       )}
-      <GenerationViewer ids={order} shas={shas} index={open} onIndex={setOpen} onClose={() => setOpen(null)} onUse={loadRequest} count={draft.count} />
+      <GenerationViewer ids={order} shas={shas} open={open} setOpen={setOpen} onUse={loadRequest} count={draft.count} />
       <MoveDialog ids={moving} onClose={() => setMoving(null)} onMoved={() => setSelected(new Set())} />
       <Confirm
         opened={!!discarding}

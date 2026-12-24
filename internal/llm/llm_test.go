@@ -90,6 +90,8 @@ func TestErrors(t *testing.T) {
 		{400, `{"error":"model 'llava' not found, try pulling it first"}`, true, "not found"},
 		{500, `{"error":{"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"}}`, true, "does not accept images"},
 		{400, `{"error":{"message":"Invalid image"}}`, false, "Invalid image"},
+		{403, `{"error":{"message":"No access to this model"}}`, true, "No access"},
+		{403, `{"error":{"message":"meta/llama requires moderation. Your input was flagged for \\"violence\\"."}}`, false, "flagged"},
 	}
 	for _, tc := range cases {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

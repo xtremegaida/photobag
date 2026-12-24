@@ -150,3 +150,13 @@ func animatedGIF() []byte {
 	}
 	return buf.Bytes()
 }
+
+// BrokenWebP is an animated WebP whose only frame ends in an odd-sized
+// chunk without its padding byte, and holds no image.
+func BrokenWebP() []byte {
+	b := []byte("RIFF\x00\x00\x00\x00WEBPANMF\x1d\x00\x00\x00")
+	b = append(b, make([]byte, 16)...)
+	b = append(b, "VP8 \x05\x00\x00\x00junk!"...)
+	b[4] = byte(len(b) - 8)
+	return b[:len(b):len(b)]
+}

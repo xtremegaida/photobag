@@ -328,7 +328,8 @@ func gray(img image.Image) bool {
 
 // Reencode decodes an image and encodes it again as o describes: turned
 // upright, scaled down if asked, and checked by decoding the result.
-func Reencode(f Format, src []byte, o EncodeOptions) (*Reencoded, error) {
+func Reencode(f Format, src []byte, o EncodeOptions) (res *Reencoded, err error) {
+	defer caught(&err)
 	switch o.Format {
 	case JPEG, PNG, WebP:
 	default:

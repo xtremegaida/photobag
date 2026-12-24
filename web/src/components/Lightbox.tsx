@@ -1,17 +1,20 @@
 import { ActionIcon, Modal, ScrollArea, Tooltip } from "@mantine/core";
 import { useHotkeys } from "@mantine/hooks";
 import { IconChevronLeft, IconChevronRight, IconPlayerPlay, IconX } from "@tabler/icons-react";
-import { useEffect } from "react";
+import { useEffect, type Dispatch, type SetStateAction } from "react";
 import { preload, previewUrl } from "../api/client";
 import { useImage } from "../api/hooks";
+import { usePlace } from "../lib/viewer";
 import { ImageInfo } from "./ImageInfo";
 import classes from "./Lightbox.module.css";
 
 interface LightboxProps {
   ids: number[];
-  index: number | null;
-  onIndex: (i: number) => void;
-  onClose: () => void;
+  /** The open image's id. */
+  open: number | null;
+  setOpen: Dispatch<SetStateAction<number | null>>;
+  /** Whether the list is the trash, which restored images leave. */
+  trash?: boolean;
   /** Starts a slideshow from an image. */
   onPlay?: (index: number) => void;
 }
@@ -19,44 +22,39 @@ interface LightboxProps {
 const SIZE = window.devicePixelRatio > 1.5 || window.innerWidth > 1800 ? 2560 : 1600;
 
 /** Full-screen viewer with metadata panel; ←/→ to browse, Esc to close. */
-export function Lightbox({ ids, index, onIndex, onClose, onPlay }: LightboxProps) {
-  const open = index !== null && index >= 0 && index < ids.length;
-  const id = open ? ids[index!] : undefined;
-  const { data: im } = useImage(id);
-  const go = (d: number) => {
-    if (!open) return;
-    const next = index! + d;
-    if (next >= 0 && next < ids.length) onIndex(next);
-  };
+export function Lightbox({ ids, open: id, setOpen, trash, onPlay }: LightboxProps) {
+  const { index, prev, next } = usePlace(ids, id);
+  const { data: im } = useImage(id ?? undefined);
+  const onClose = () => setOpen(null);
+  const go = (to: number | undefined) => to !== undefined && setOpen(to);
   useHotkeys(
-    open
+    id !== null
       ? [
-          ["ArrowLeft", () => go(-1)],
-          ["ArrowRight", () => go(1)],
+          ["ArrowLeft", () => go(prev)],
+          ["ArrowRight", () => go(next)],
         ]
       : [],
   );
   useEffect(() => {
-    if (!open) return;
-    for (const d of [1, -1, 2]) {
-      const n = ids[index! + d];
-      if (n) preload(previewUrl(n, SIZE));
-    }
-  }, [open, index, ids]);
+    if (id === null) return;
+    for (const n of [next, prev, index >= 0 ? ids[index + 2] : undefined]) if (n) preload(previewUrl(n, SIZE));
+  }, [id, index, prev, next, ids]);
+  // After its image was trashed or restored, unless another was opened.
+  const gone = () => setOpen((cur) => (cur === id ? (next ?? prev ?? null) : cur));
 
   return (
-    <Modal opened={open} onClose={onClose} fullScreen withCloseButton={false} padding={0} transitionProps={{ duration: 0 }}>
-      {id !== undefined && (
+    <Modal opened={id !== null} onClose={onClose} fullScreen withCloseButton={false} padding={0} transitionProps={{ duration: 0 }}>
+      {id !== null && (
         <div className={classes.root}>
           <div className={classes.stage} onClick={(e) => e.target === e.currentTarget && onClose()}>
             <img key={id} src={previewUrl(id, SIZE)} alt={im?.caption || im?.name || ""} />
             <span className={classes.counter}>
-              {index! + 1} / {ids.length}
+              {index >= 0 ? index + 1 : "–"} / {ids.length}
             </span>
             <div className={classes.top}>
-              {onPlay && (
+              {onPlay && index >= 0 && (
                 <Tooltip label="Slideshow from here">
-                  <ActionIcon variant="filled" color="dark" size="lg" onClick={() => onPlay(index!)} aria-label="Slideshow from here">
+                  <ActionIcon variant="filled" color="dark" size="lg" onClick={() => onPlay(index)} aria-label="Slideshow from here">
                     <IconPlayerPlay size={18} />
                   </ActionIcon>
                 </Tooltip>
@@ -65,27 +63,27 @@ export function Lightbox({ ids, index, onIndex, onClose, onPlay }: LightboxProps
                 <IconX size={18} />
               </ActionIcon>
             </div>
-            {index! > 0 && (
+            {prev !== undefined && (
               <ActionIcon
                 className={`${classes.nav} ${classes.prev}`}
                 variant="filled"
                 color="dark"
                 size="xl"
                 radius="xl"
-                onClick={() => go(-1)}
+                onClick={() => go(prev)}
                 aria-label="Previous"
               >
                 <IconChevronLeft />
               </ActionIcon>
             )}
-            {index! < ids.length - 1 && (
+            {next !== undefined && (
               <ActionIcon
                 className={`${classes.nav} ${classes.next}`}
                 variant="filled"
                 color="dark"
                 size="xl"
                 radius="xl"
-                onClick={() => go(1)}
+                onClick={() => go(next)}
                 aria-label="Next"
               >
                 <IconChevronRight />
@@ -93,13 +91,7 @@ export function Lightbox({ ids, index, onIndex, onClose, onPlay }: LightboxProps
             )}
           </div>
           <ScrollArea className={classes.panel}>
-            <ImageInfo
-              id={id}
-              onTrashed={() => {
-                if (ids.length <= 1) onClose();
-                else if (index! >= ids.length - 1) onIndex(index! - 1);
-              }}
-            />
+            <ImageInfo id={id} onTrashed={gone} onRestored={trash ? gone : undefined} />
           </ScrollArea>
         </div>
       )}

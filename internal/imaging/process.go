@@ -30,7 +30,8 @@ type Result struct {
 
 // Process runs the fixed pipeline: decode, box/area downsample to the
 // working size, orient, then derive the thumbnail and thumbprint.
-func Process(f Format, b []byte) (*Result, error) {
+func Process(f Format, b []byte) (res *Result, err error) {
+	defer caught(&err)
 	w, h, err := DecodeConfig(f, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
@@ -77,6 +78,7 @@ func encodeThumb(work *image.RGBA) (data []byte, w, h int, err error) {
 // Thumbnail makes only the thumbnail of an image, the way Process does,
 // for bags that make thumbnails when they are shown.
 func Thumbnail(f Format, b []byte) (data []byte, w, h int, err error) {
+	defer caught(&err)
 	work, err := Working(f, b)
 	if err != nil {
 		return nil, 0, 0, err
@@ -105,7 +107,8 @@ func Working(f Format, b []byte) (*image.RGBA, error) {
 }
 
 // UprightPNG renders an image losslessly as PNG, orientation applied.
-func UprightPNG(f Format, b []byte) ([]byte, error) {
+func UprightPNG(f Format, b []byte) (data []byte, err error) {
+	defer caught(&err)
 	img, err := Decode(f, b)
 	if err != nil {
 		return nil, err
@@ -119,7 +122,8 @@ func UprightPNG(f Format, b []byte) ([]byte, error) {
 }
 
 // Preview renders an oriented JPEG whose long side is at most maxSide.
-func Preview(f Format, b []byte, maxSide int) ([]byte, error) {
+func Preview(f Format, b []byte, maxSide int) (data []byte, err error) {
+	defer caught(&err)
 	img, err := Decode(f, b)
 	if err != nil {
 		return nil, err

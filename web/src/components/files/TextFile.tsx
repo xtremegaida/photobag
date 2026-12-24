@@ -149,18 +149,19 @@ export function TextFile({ listing, path }: { listing: FileListing; path: string
   };
 
   const save = async (close: boolean, force = false) => {
-    if (!session || saving) return;
+    if (!session || saving || !editor.current) return; // the editor may still be loading
     const { text, bytes, encoding } = encoded(session);
     setSaving(true);
     try {
       const n = await saveFileContent(node.id, bytes, force ? undefined : session.sha);
-      editor.current?.markSaved();
+      editor.current?.markSaved(text);
       saved(n, text, encoding, session.encoding);
       // Show the saved version straight away; the refetch confirms it.
       qc.setQueryData<FileListing>(fk.at(path), (l) => (l ? { ...l, node: n } : l));
       invalidateTopics(qc, ["files"]);
       setConflict(null);
-      if (close) stopEditing();
+      // What was typed while saving is not saved: carry on editing then.
+      if (close && !dirtyRef.current) stopEditing();
       else setSession({ ...session, sha: n.sha256 ?? "", encoding });
     } catch (e) {
       if (e instanceof ApiError && e.status === 412) setConflict({ close });
@@ -171,18 +172,21 @@ export function TextFile({ listing, path }: { listing: FileListing; path: string
   };
 
   const saveCopy = async (name: string) => {
-    if (!session) return;
+    if (!session || !editor.current) return;
     const { text, bytes, encoding } = encoded(session);
     setCopyError(undefined);
     setSaving(true);
     try {
       const copy = (await createFile(node.parentId, name, bytes)).node!;
-      editor.current?.markSaved();
+      editor.current?.markSaved(text);
       saved(copy, text, encoding, session.encoding);
       invalidateTopics(qc, ["files"]);
       setCopying(false);
       setConflict(null);
       notifications.show({ message: `Saved as “${copy.name}”. “${node.name}” is as it was.` });
+      // The copy opens for reading. It can have this file's id, if this one
+      // was deleted meanwhile, and would then inherit the edit.
+      if (!dirtyRef.current) stopEditing();
       navigate(filesRoute(joinPath([parentPathOf(listing), copy.name])));
     } catch (e) {
       setCopyError(errorMessage(e));

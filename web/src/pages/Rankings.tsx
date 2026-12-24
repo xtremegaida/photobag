@@ -164,8 +164,8 @@ export function RankingsPage() {
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {rankings.map((r, i) => (
-                <Row key={r.imageId} r={r} max={max} min={min} onOpen={() => setOpen(i)} />
+              {rankings.map((r) => (
+                <Row key={r.imageId} r={r} max={max} min={min} onOpen={() => setOpen(r.imageId)} />
               ))}
             </Table.Tbody>
           </Table>
@@ -176,7 +176,7 @@ export function RankingsPage() {
           </Badge>
         )}
       </Stack>
-      <Lightbox ids={ids} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />
+      <Lightbox ids={ids} open={open} setOpen={setOpen} />
     </ScrollArea>
   );
 }

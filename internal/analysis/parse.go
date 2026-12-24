@@ -45,12 +45,18 @@ var noTextRe = regexp.MustCompile(`^(?:no_text|none|n/?a|nothing|` +
 	`(?:there (?:is|are) |there's |i (?:can )?see )?no (?:legible |visible |readable |discernible )?text` +
 	`(?: (?:is )?(?:found|visible|present|detected|legible))?(?: in (?:the|this) image)?)$`)
 
-// parseOCR returns the text found in the image ("" when there is none).
-func parseOCR(reply string) string {
+// parseOCR returns the text found in the image ("" when there is none). An
+// empty reply is an error, not an image without text: the model is asked to
+// say so, and sends nothing when it is still thinking or something broke.
+func parseOCR(reply string) (string, error) {
+	if strings.TrimSpace(reply) == "" {
+		return "", &ParseError{Msg: "the reply was empty",
+			Hint: "Reply with the text in the image, or with exactly NO_TEXT if there is none."}
+	}
 	s := cleanReply(reply)
 	probe := strings.ToLower(strings.TrimRight(strings.TrimSpace(s), ".!"))
 	if noTextRe.MatchString(probe) || strings.HasPrefix(probe, "no_text") {
-		return ""
+		return "", nil
 	}
 	// Normalise line endings and trailing spaces, keep the layout.
 	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
@@ -58,7 +64,7 @@ func parseOCR(reply string) string {
 		lines[i] = strings.TrimRight(l, " \t")
 	}
 	s = strings.TrimSpace(strings.Join(lines, "\n"))
-	return truncate(s, 20000)
+	return truncate(s, 20000), nil
 }
 
 var captionLabel = regexp.MustCompile(`(?i)^(?:alt[ -]?text|caption|description)\s*:\s*`)

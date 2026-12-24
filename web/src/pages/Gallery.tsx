@@ -97,7 +97,7 @@ export function GalleryPage({ trash = false }: { trash?: boolean }) {
   const [thumbSize, setThumbSize] = useLocalStorage({ key: "pb-thumb-size", defaultValue: 180 });
   const [fit, setFit] = useLocalStorage({ key: "pb-thumb-fit", defaultValue: false });
   const [captions, setCaptions] = useLocalStorage({ key: "pb-thumb-captions", defaultValue: false });
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<number | null>(null); // the image in the viewer
   const selected = useSelection((s) => s.selected);
   const toggle = useSelection((s) => s.toggle);
   const extend = useSelection((s) => s.extend);
@@ -109,6 +109,10 @@ export function GalleryPage({ trash = false }: { trash?: boolean }) {
     clear();
   }, [trash, clear]);
 
+  // Links in the viewer (“Find similar”) lead to another list here.
+  useEffect(() => setOpen(null), [sp, trash]);
+  const openIndex = open === null ? -1 : ids.indexOf(open);
+
   const onChange = useCallback(
     (query: ImageQuery, sort: Sort) => {
       setSp(galleryParams({ query, sort }), { replace: true });
@@ -116,6 +120,7 @@ export function GalleryPage({ trash = false }: { trash?: boolean }) {
     [setSp],
   );
 
+  const onOpen = useCallback((i: number) => setOpen(ids[i] ?? null), [ids]);
   const onSelect = useCallback((id: number, range: boolean) => (range ? extend(ids, id) : toggle(id)), [ids, extend, toggle]);
 
   useHotkeys([
@@ -193,20 +198,20 @@ export function GalleryPage({ trash = false }: { trash?: boolean }) {
           ids={ids}
           size={thumbSize}
           selected={selected}
-          onOpen={setOpen}
+          onOpen={onOpen}
           onSelect={onSelect}
           fit={fit}
           captions={captions}
-          focused={open ?? undefined}
-          scrollToIndex={open ?? undefined}
+          focused={openIndex}
+          scrollToIndex={openIndex}
         />
       )}
       <BulkBar allIds={ids} trash={trash} />
       <Lightbox
         ids={ids}
-        index={open}
-        onIndex={setOpen}
-        onClose={() => setOpen(null)}
+        open={open}
+        setOpen={setOpen}
+        trash={trash}
         onPlay={trash ? undefined : (i) => startSlideshow({ params: galleryParams(state), start: i })}
       />
     </Stack>

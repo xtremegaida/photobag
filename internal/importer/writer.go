@@ -2,7 +2,11 @@ package importer
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"errors"
+	"fmt"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -11,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"photobag/internal/bag"
+	"photobag/internal/imaging"
 	"photobag/internal/library"
 )
 
@@ -70,10 +75,15 @@ func (r *run) flush(batch []*item) {
 		return
 	}
 	var added []*item
+	lost := map[*item]string{} // files that failed alone, and why
 	err := r.b.Tx(ctx, func(tx *sql.Tx) error {
-		added = added[:0]
 		for _, it := range batch {
-			if err := r.insert(ctx, tx, it); err != nil {
+			err := r.insert(ctx, tx, it)
+			if errors.Is(err, errUnreadable) {
+				lost[it] = err.Error()
+				continue
+			}
+			if err != nil {
 				return err
 			}
 			added = append(added, it)
@@ -97,18 +107,55 @@ func (r *run) flush(batch []*item) {
 	for _, it := range added {
 		r.fileDone(it.f, nil)
 	}
+	for it, reason := range lost {
+		r.fileDone(it.f, failed(reason))
+	}
 	r.b.Checkpoint(ctx)
 }
 
-func (r *run) insert(ctx context.Context, tx *sql.Tx, it *item) error {
-	if it.data != nil {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO blobs(sha256, size, data) VALUES (?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
-			it.sha[:], len(it.data), it.data); err != nil {
-			return err
-		}
+// errUnreadable fails one file without failing its batch.
+var errUnreadable = errors.New("the file could not be read again")
+
+// blobFor returns the id of the item's blob, writing it if need be.
+//
+// An item without data relies on a blob that was in the bag when the import
+// began (or that this run wrote). It may have gone since: discarding a
+// generated image, or replacing an original with its re-encoded version,
+// drops the blob while the import runs. The file is then read again.
+func (r *run) blobFor(ctx context.Context, tx *sql.Tx, it *item) (int64, error) {
+	var id int64
+	find := func() error {
+		return tx.QueryRowContext(ctx, "SELECT id FROM blobs WHERE sha256 = ?", it.sha[:]).Scan(&id)
 	}
-	var blobID int64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM blobs WHERE sha256 = ?", it.sha[:]).Scan(&blobID); err != nil {
+	if it.data == nil {
+		err := find()
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, err
+		}
+		data, err := os.ReadFile(it.f.path)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %v", errUnreadable, err)
+		}
+		if sha256.Sum256(data) != it.sha {
+			return 0, fmt.Errorf("%w: it changed during the import", errUnreadable)
+		}
+		res, err := imaging.Process(it.format, data)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %v", errUnreadable, err)
+		}
+		it.data, it.res = data, res
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO blobs(sha256, size, data) VALUES (?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
+		it.sha[:], len(it.data), it.data); err != nil {
+		return 0, err
+	}
+	err := find()
+	return id, err
+}
+
+func (r *run) insert(ctx context.Context, tx *sql.Tx, it *item) error {
+	blobID, err := r.blobFor(ctx, tx, it)
+	if err != nil {
 		return err
 	}
 	if res := it.res; res != nil {

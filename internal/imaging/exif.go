@@ -17,8 +17,15 @@ type Meta struct {
 
 // ReadMeta extracts EXIF metadata from a file of the given format. Missing
 // or malformed metadata yields defaults, never an error.
-func ReadMeta(f Format, b []byte) Meta {
-	m := Meta{Orientation: 1}
+func ReadMeta(f Format, b []byte) (m Meta) {
+	m.Orientation = 1
+	defer func() {
+		if m.Orientation < 1 || m.Orientation > 8 {
+			m.Orientation = 1
+		}
+	}()
+	var err error
+	defer caught(&err) // what was read before a panic is still returned
 	var tiff []byte
 	switch f {
 	case JPEG:
@@ -32,9 +39,6 @@ func ReadMeta(f Format, b []byte) Meta {
 	}
 	if tiff != nil {
 		parseTIFFExif(tiff, &m)
-	}
-	if m.Orientation < 1 || m.Orientation > 8 {
-		m.Orientation = 1
 	}
 	return m
 }

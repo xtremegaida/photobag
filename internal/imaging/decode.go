@@ -10,6 +10,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log/slog"
+	"runtime/debug"
 
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
@@ -22,8 +24,22 @@ const MaxPixels = 400_000_000
 // ErrTooLarge is returned for images above MaxPixels.
 var ErrTooLarge = errors.New("image dimensions are too large")
 
+// ErrDecoder is returned for files that make a decoder panic.
+var ErrDecoder = errors.New("the file is damaged in a way that breaks the image decoder")
+
+// caught turns a panic into an error (defer caught(&err)). Image files come
+// from anywhere, and one that trips a bug in a decoder must fail alone, not
+// end the process: imports decode on goroutines nothing else recovers.
+func caught(err *error) {
+	if p := recover(); p != nil {
+		slog.Error("image decoder panicked", "panic", p, "stack", string(debug.Stack()))
+		*err = fmt.Errorf("%w (%v)", ErrDecoder, p)
+	}
+}
+
 // DecodeConfig reads the image dimensions (before orientation) from r.
 func DecodeConfig(f Format, r io.Reader) (w, h int, err error) {
+	defer caught(&err)
 	var c image.Config
 	switch f {
 	case JPEG:
@@ -55,15 +71,12 @@ func DecodeConfig(f Format, r io.Reader) (w, h int, err error) {
 
 // Decode decodes the image (first frame for animations), without applying
 // orientation.
-func Decode(f Format, b []byte) (image.Image, error) {
+func Decode(f Format, b []byte) (img image.Image, err error) {
+	defer caught(&err)
 	if _, _, err := DecodeConfig(f, bytes.NewReader(b)); err != nil {
 		return nil, err
 	}
 	r := bytes.NewReader(b)
-	var (
-		img image.Image
-		err error
-	)
 	switch f {
 	case JPEG:
 		img, err = jpeg.Decode(r)
@@ -109,8 +122,8 @@ func webpFirstFrame(b []byte) []byte {
 		}
 		if typ == "ANMF" && n >= 16 {
 			frame := b[i+8 : i+8+n]
-			fw := int(frame[6]) | int(frame[7])<<8 | int(frame[8])<<16
-			fh := int(frame[9]) | int(frame[10])<<8 | int(frame[11])<<16
+			fw := 1 + (int(frame[6]) | int(frame[7])<<8 | int(frame[8])<<16) // stored minus one
+			fh := 1 + (int(frame[9]) | int(frame[10])<<8 | int(frame[11])<<16)
 			var alph, bits []byte
 			var bitsType string
 			for j := 16; j+8 <= len(frame); {
@@ -119,10 +132,8 @@ func webpFirstFrame(b []byte) []byte {
 				if sn < 0 || j+8+sn > len(frame) {
 					return nil
 				}
-				chunk := frame[j : j+8+sn+sn&1]
-				if j+8+sn+sn&1 > len(frame) {
-					chunk = frame[j : j+8+sn]
-				}
+				// The last chunk may lack its padding byte.
+				chunk := frame[j:min(j+8+sn+sn&1, len(frame))]
 				switch st {
 				case "ALPH":
 					alph = chunk
@@ -145,6 +156,9 @@ func webpFirstFrame(b []byte) []byte {
 				put24(vp8x[15:], fh)
 				body.Write(vp8x)
 				body.Write(alph)
+				if len(alph)%2 == 1 {
+					body.WriteByte(0)
+				}
 			}
 			body.Write(bits)
 			if body.Len()%2 == 1 {

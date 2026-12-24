@@ -1,4 +1,4 @@
-import { Alert, Anchor, Center, Loader, Stack } from "@mantine/core";
+import { Alert, Anchor, Center, Loader, Stack, Text } from "@mantine/core";
 import { Link, useParams } from "react-router";
 import { ApiError, errorMessage } from "../api/client";
 import { useFileListing } from "../api/files";
@@ -16,8 +16,11 @@ export function FilesPage() {
       </Center>
     );
   }
-  if (error) {
-    const missing = error instanceof ApiError && error.status === 404;
+  const missing = error instanceof ApiError && error.status === 404;
+  const file = data?.node && !data.node.dir;
+  // An open file stays when it can no longer be found: its editor may hold
+  // text that is not saved anywhere else.
+  if (error && !file) {
     return (
       <Stack p="md" maw={720}>
         <Alert color={missing ? "yellow" : "red"} title={missing ? "Nothing here" : "Could not open this"}>
@@ -30,9 +33,21 @@ export function FilesPage() {
     );
   }
   if (!data) return null;
-  return data.node && !data.node.dir ? (
-    <FileViewer key={data.node.id} listing={data} path={path} />
-  ) : (
-    <FileBrowser listing={data} path={path} />
+  return (
+    <>
+      {error && (
+        <Alert color="orange" py={6} px="md" radius={0}>
+          <Text size="sm">
+            {missing
+              ? "This file was renamed, moved or deleted elsewhere. What you see is its last version here; while editing, “Save as copy…” keeps your text in a new file."
+              : `Could not check this file for changes: ${errorMessage(error)}`}{" "}
+            <Anchor component={Link} to="/files" size="sm">
+              Go to Files
+            </Anchor>
+          </Text>
+        </Alert>
+      )}
+      {file ? <FileViewer key={data.node!.id} listing={data} path={path} /> : <FileBrowser listing={data} path={path} />}
+    </>
   );
 }

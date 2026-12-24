@@ -52,6 +52,7 @@ function Pane({
   pixelWidth,
   view,
   onView,
+  onShown,
 }: {
   src: string;
   label: React.ReactNode;
@@ -60,10 +61,13 @@ function Pane({
   pixelWidth: number;
   view: View;
   onView: (v: View | ((v: View) => View)) => void;
+  /** Called when the picture can be seen. */
+  onShown: (src: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const size = usePaneSize(ref);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   const box = layout(size, aspect, view);
@@ -115,7 +119,7 @@ function Pane({
       <div className={classes.label}>{label}</div>
       {loaded !== src && (
         <div className={classes.loading}>
-          <Loader color="gray" />
+          {failed === src ? <Text size="sm">Could not load this picture</Text> : <Loader color="gray" />}
         </div>
       )}
       {size.w > 0 && (
@@ -125,7 +129,11 @@ function Pane({
           alt=""
           draggable={false}
           data-pixels={pixels || undefined}
-          onLoad={() => setLoaded(src)}
+          onLoad={() => {
+            setLoaded(src);
+            onShown(src);
+          }}
+          onError={() => setFailed(src)}
           style={{ width: box.w, height: box.h, left: box.left, top: box.top, visibility: loaded === src ? "visible" : "hidden" }}
         />
       )}
@@ -169,6 +177,8 @@ export function CompareView({
   const [mode, setMode] = useState<"side" | "flip">("side");
   const [flipped, setFlipped] = useState(false);
   const [view, setView] = useState<View>(FIT);
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  const onShown = (src: string) => setSeen((s) => (s.has(src) ? s : new Set(s).add(src)));
   const it = items.get(current);
   const pos = order.indexOf(current);
 
@@ -179,9 +189,12 @@ export function CompareView({
       setView(FIT);
     }
   };
+  // An original is not replaced before the pictures to judge by were seen.
+  const judged =
+    it?.status === "ready" && seen.has(resultUrl(batch, it)) && (mode === "flip" || seen.has(originalViewUrl(it.imageId)));
   // After a decision, move on to the next image still waiting for one.
   const decide = (replace: boolean) => {
-    if (!it || it.status !== "ready" || deciding) return;
+    if (!it || it.status !== "ready" || deciding || (replace && !judged)) return;
     onDecide(it.imageId, replace);
     const next = order.slice(pos + 1).find((id) => id !== it.imageId && items.get(id)?.status === "ready");
     if (next !== undefined) {
@@ -210,6 +223,11 @@ export function CompareView({
     const down = (e: KeyboardEvent) => {
       const k = keys.current;
       if (e.target instanceof HTMLInputElement) return;
+      // One press, one decision: a key held down would go through them all.
+      if (e.repeat && ["r", "k", "enter"].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        return;
+      }
       switch (e.key) {
         case "ArrowLeft":
           k.go(-1);
@@ -271,8 +289,8 @@ export function CompareView({
   const panes =
     ready && mode === "side" ? (
       <div ref={panesRef} className={classes.panes}>
-        <Pane src={originalViewUrl(it.imageId)} label={originalLabel} aspect={aspect} pixelWidth={it.oldWidth} view={view} onView={setView} />
-        <Pane src={resultUrl(batch, it)} label={resultLabel} aspect={aspect} pixelWidth={it.newWidth!} view={view} onView={setView} />
+        <Pane src={originalViewUrl(it.imageId)} label={originalLabel} aspect={aspect} pixelWidth={it.oldWidth} view={view} onView={setView} onShown={onShown} />
+        <Pane src={resultUrl(batch, it)} label={resultLabel} aspect={aspect} pixelWidth={it.newWidth!} view={view} onView={setView} onShown={onShown} />
       </div>
     ) : ready ? (
       <div ref={panesRef} className={classes.panes} data-single>
@@ -283,6 +301,7 @@ export function CompareView({
           pixelWidth={flipped ? it.oldWidth : it.newWidth!}
           view={view}
           onView={setView}
+          onShown={onShown}
         />
       </div>
     ) : (
@@ -294,6 +313,7 @@ export function CompareView({
           pixelWidth={replaced ? it.newWidth! : it.oldWidth}
           view={view}
           onView={setView}
+          onShown={onShown}
         />
       </div>
     );
@@ -376,7 +396,7 @@ export function CompareView({
             <Button variant="default" onClick={() => decide(false)} disabled={deciding} rightSection={<Kbd size="xs">K</Kbd>}>
               Keep original
             </Button>
-            <Button color="teal" onClick={() => decide(true)} disabled={deciding} rightSection={<Kbd size="xs">R</Kbd>}>
+            <Button color="teal" onClick={() => decide(true)} disabled={deciding || !judged} rightSection={<Kbd size="xs">R</Kbd>}>
               Replace
             </Button>
           </Group>

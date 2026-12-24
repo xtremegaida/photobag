@@ -95,7 +95,7 @@ function ImageDecks({ imageId, decks }: { imageId: number; decks: DeckRef[] }) {
 }
 
 /** Metadata, name/tag editing, scores and actions for one image. */
-export function ImageInfo({ id, onTrashed }: { id: number; onTrashed?: () => void }) {
+export function ImageInfo({ id, onTrashed, onRestored }: { id: number; onTrashed?: () => void; onRestored?: () => void }) {
   const { data } = useImageDetail(id);
   const trash = useTrash();
   const restore = useRestore();
@@ -142,8 +142,8 @@ export function ImageInfo({ id, onTrashed }: { id: number; onTrashed?: () => voi
         <TagEditor imageIds={[im.id]} value={im.tags} />
       </div>
       {!im.deletedAt && <ImageDecks imageId={im.id} decks={data.decks ?? []} />}
-      <AnalysisResults id={im.id} analyses={data.analyses ?? []} />
-      {data.generation && <GenerationInfo g={data.generation} />}
+      <AnalysisResults key={im.id} id={im.id} analyses={data.analyses ?? []} />
+      {data.generation && <GenerationInfo key={data.generation.id} g={data.generation} />}
       {im.deletedAt ? (
         <Badge color="orange" variant="light">
           In trash{im.mergedInto ? ` · duplicate of #${im.mergedInto}` : ""}
@@ -206,7 +206,7 @@ export function ImageInfo({ id, onTrashed }: { id: number; onTrashed?: () => voi
           </ActionIcon>
         </Tooltip>
         {im.deletedAt ? (
-          <Button size="xs" variant="light" leftSection={<IconRestore size={16} />} onClick={() => restore.mutate([im.id])}>
+          <Button size="xs" variant="light" leftSection={<IconRestore size={16} />} onClick={() => restore.mutate([im.id], { onSuccess: () => onRestored?.() })}>
             Restore
           </Button>
         ) : (

@@ -98,6 +98,13 @@ func IsFatal(err error) bool {
 	return errors.As(err, &e) && e.Fatal
 }
 
+// IsServiceError reports whether err means the tagger itself is not
+// working, rather than that it refused this one image.
+func IsServiceError(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Fatal || e.Status == 0 || e.Status >= 500 || e.Status == http.StatusTooManyRequests)
+}
+
 // NormalizeEndpoint tidies a tagger address: "host:port" gets http://,
 // and a trailing slash or API path is removed.
 func NormalizeEndpoint(s string) string {

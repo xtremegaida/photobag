@@ -126,7 +126,14 @@ func Refresh(ctx context.Context, b *bag.Bag, progress func(done, total int)) (*
 			rep.Failed++
 		default:
 			fp := r.res.Fingerprint
+			gone := false
 			err := b.Tx(ctx, func(tx *sql.Tx) error {
+				// Its image may have been deleted or replaced meanwhile.
+				var n int
+				if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM blobs WHERE id = ? AND sha256 = ?", r.blob, r.sha).Scan(&n); err != nil || n == 0 {
+					gone = err == nil
+					return err
+				}
 				if err := library.SaveThumb(ctx, tx, b, r.blob, r.sha, r.res); err != nil {
 					return err
 				}
@@ -136,9 +143,10 @@ func Refresh(ctx context.Context, b *bag.Bag, progress func(done, total int)) (*
 					r.blob, fp.Version, int64(fp.PHash), fp.Color[:], fp.Aspect, fp.ACEnergy)
 				return err
 			})
-			if err != nil {
+			switch {
+			case err != nil:
 				firstErr = err
-			} else {
+			case !gone:
 				rep.Updated++
 			}
 		}
