@@ -1,7 +1,9 @@
 import { Checkbox } from "@mantine/core";
-import { type DragEvent, memo, type MouseEvent, useCallback, useRef, useState } from "react";
+import { type DragEvent, memo, type MouseEvent, useCallback, useState, useRef } from "react";
 import { thumbUrl } from "../../api/client";
 import { useImage } from "../../api/hooks";
+import { tileButton } from "../../lib/tile-button";
+import { TileGrid } from "../TileGrid";
 import classes from "./DeckGrid.module.css";
 
 interface Drop {
@@ -12,6 +14,7 @@ interface Drop {
   after: boolean;
 }
 
+const GAP = 10;
 const MIME = "application/x-photobag-slides";
 
 /** A ghost for dragging several slides: the first, with the count. */
@@ -48,18 +51,19 @@ export function DeckGrid({
   onOpen: (index: number) => void;
   onMove: (ids: number[], before: number) => void;
 }) {
-  const [dragging, setDragging] = useState<number[] | null>(null);
+  // The slide grabbed, and all that move with it.
+  const [dragging, setDragging] = useState<{ from: number; ids: number[] } | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   // (Mirrored in refs so the tiles' handlers stay the same while dragging.)
   const dragRef = useRef<number[] | null>(null);
   const dropRef = useRef<Drop | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
 
   const start = useCallback(
     (e: DragEvent<HTMLDivElement>, id: number) => {
       const moving = selected.has(id) ? ids.filter((x) => selected.has(x)) : [id];
       dragRef.current = moving;
-      setDragging(moving);
+      setDragging({ from: ids.indexOf(id), ids: moving });
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData(MIME, moving.join(","));
       if (moving.length > 1) dragImage(e, e.currentTarget, moving.length);
@@ -97,7 +101,7 @@ export function DeckGrid({
   };
   // Scroll while dragging near the top or bottom edge.
   const autoScroll = (e: DragEvent) => {
-    const el = scroller.current;
+    const el = scroller;
     if (!dragRef.current || !el) return;
     const r = el.getBoundingClientRect();
     const zone = 70;
@@ -105,10 +109,10 @@ export function DeckGrid({
     else if (e.clientY > r.bottom - zone) el.scrollBy(0, Math.ceil((e.clientY - (r.bottom - zone)) / 4));
   };
 
-  const moving = dragging ? new Set(dragging) : null;
+  const moving = dragging ? new Set(dragging.ids) : null;
   return (
     <div
-      ref={scroller}
+      ref={setScroller}
       className={classes.scroller}
       data-selecting={selected.size > 0 || undefined}
       onDragOver={(e) => {
@@ -117,35 +121,40 @@ export function DeckGrid({
       }}
       onDrop={finish}
     >
-      <div className={classes.grid} style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${size}px, 1fr))` }}>
-        {ids.map((id, i) => (
-          <Slide
-            key={id}
-            id={id}
-            index={i}
-            selected={selected.has(id)}
-            dragging={moving?.has(id) ?? false}
-            marker={drop && drop.index === i ? (drop.after ? "after" : "before") : undefined}
-            onOpen={onOpen}
-            onSelect={onSelect}
-            onDragStart={start}
-            onDragEnd={end}
-            onDragOver={overTile}
-          />
-        ))}
-        {dragging && (
-          <div
-            className={classes.end}
-            data-active={drop?.index === -1 || undefined}
-            onDragOver={(e) => {
-              e.preventDefault();
-              place({ before: 0, index: -1, after: false });
-            }}
-          >
-            Move to the end
-          </div>
-        )}
-      </div>
+      {/* The slide being dragged stays in the page: its drag ends with it. */}
+      <TileGrid scroller={scroller} count={ids.length + (dragging ? 1 : 0)} min={size} gap={GAP} height={(w) => w} keep={dragging?.from}>
+        {(i, { tabIndex }) => {
+          const id = ids[i];
+          return i < ids.length ? (
+            <Slide
+              key={id}
+              id={id}
+              index={i}
+              tabIndex={tabIndex}
+              selected={selected.has(id)}
+              dragging={moving?.has(id) ?? false}
+              marker={drop && drop.index === i ? (drop.after ? "after" : "before") : undefined}
+              onOpen={onOpen}
+              onSelect={onSelect}
+              onDragStart={start}
+              onDragEnd={end}
+              onDragOver={overTile}
+            />
+          ) : (
+            <div
+              key="end"
+              className={classes.end}
+              data-active={drop?.index === -1 || undefined}
+              onDragOver={(e) => {
+                e.preventDefault();
+                place({ before: 0, index: -1, after: false });
+              }}
+            >
+              Move to the end
+            </div>
+          );
+        }}
+      </TileGrid>
     </div>
   );
 }
@@ -153,6 +162,7 @@ export function DeckGrid({
 interface SlideProps {
   id: number;
   index: number;
+  tabIndex: 0 | -1;
   selected: boolean;
   dragging: boolean;
   marker?: "before" | "after";
@@ -166,6 +176,7 @@ interface SlideProps {
 const Slide = memo(function Slide({
   id,
   index,
+  tabIndex,
   selected,
   dragging,
   marker,
@@ -186,6 +197,7 @@ const Slide = memo(function Slide({
     <div
       className={classes.tile}
       draggable
+      data-tile={index}
       data-selected={selected || undefined}
       data-dragging={dragging || undefined}
       data-marker={marker}
@@ -195,13 +207,22 @@ const Slide = memo(function Slide({
       onDragOver={(e) => onDragOver(e, index)}
       title={im?.name}
     >
-      <div className={classes.frame}>
+      <div
+        className={classes.frame}
+        {...tileButton(
+          () => onOpen(index),
+          (e) => onSelect(id, e),
+        )}
+        tabIndex={tabIndex}
+        aria-label={`Slide ${index + 1}${im ? `: ${im.name}` : ""}`}
+      >
         <img src={thumbUrl(id)} loading="lazy" decoding="async" alt={im?.caption || im?.name || ""} draggable={false} />
       </div>
       <span className={classes.number}>{index + 1}</span>
       <Checkbox
         className={classes.check}
         checked={selected}
+        tabIndex={tabIndex}
         size="sm"
         radius="xl"
         onClick={(e) => {

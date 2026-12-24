@@ -1,5 +1,5 @@
 import { Alert, Badge, Button, Center, CloseButton, EmptyState, Group, Loader, Modal, Stack, Text, Title } from "@mantine/core";
-import { useHotkeys, useLocalStorage } from "@mantine/hooks";
+import { useLocalStorage } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconFolderUp, IconPhotoOff, IconTrash, IconTrashX } from "@tabler/icons-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -14,6 +14,7 @@ import { LibrarySlideshow } from "../components/slideshow/LibrarySlideshow";
 import { useStartSlideshow } from "../components/slideshow/start";
 import { ThumbGrid } from "../components/ThumbGrid";
 import { plural } from "../lib/format";
+import { usePageKeys } from "../lib/page-keys";
 import { galleryParams, hasFilters, parseGallery } from "../lib/query-url";
 import { useSelection } from "../stores/selection";
 
@@ -123,9 +124,9 @@ export function GalleryPage({ trash = false }: { trash?: boolean }) {
   const onOpen = useCallback((i: number) => setOpen(ids[i] ?? null), [ids]);
   const onSelect = useCallback((id: number, range: boolean) => (range ? extend(ids, id) : toggle(id)), [ids, extend, toggle]);
 
-  useHotkeys([
+  usePageKeys([
     ["mod+A", () => setSel(ids)],
-    ["Escape", () => open === null && clear()],
+    ["Escape", clear],
   ]);
 
   const filtered = hasFilters(state.query);

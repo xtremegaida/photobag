@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createBatcher } from "./batcher";
 import { api } from "./client";
+import { invalidateTopics } from "./invalidate";
 import type {
   Analysis,
   AnalysisOptions,
@@ -27,6 +28,8 @@ import type {
   ThumbInfo,
 } from "./types";
 
+export { invalidateTopics };
+
 export const qk = {
   stats: ["stats"] as const,
   tags: ["tags"] as const,
@@ -50,43 +53,13 @@ export const qk = {
   thumbSettings: ["thumb-settings"] as const,
 };
 
-/** Maps server "changed" topics to the query keys they invalidate. */
-const topicKeys: Record<string, string[]> = {
-  images: ["ids", "count", "image", "detail", "stats", "rankings", "decks", "deck"],
-  tags: ["tags", "image", "detail", "ids", "count"],
-  trash: ["ids", "count", "stats", "image", "detail", "decks", "deck"],
-  decks: ["decks", "deck", "detail"],
-  files: ["files", "file-summary", "file-folders"],
-  reencode: ["reencode", "reencode-batch", "detail"],
-  metrics: ["metrics", "rankings", "detail", "ids"],
-  runs: ["runs", "run", "metrics"],
-  dedup: ["scans", "scan"],
-  analysis: ["detail", "image", "ids", "count", "stats", "analysis-stats", "analysis-plan"],
-  "analysis-settings": ["analysis-settings", "analysis-plan"],
-  tagger: ["tagger-status"],
-  generations: ["generations", "generation", "gen-runs", "experiments", "experiment", "stats", "detail"],
-  experiments: ["experiments", "experiment"],
-  workflows: ["workflows", "workflow", "workflow-version", "generation"],
-  "comfy-settings": ["comfy-settings", "comfy-nodes"],
-  thumbnails: ["thumb-settings", "stats"],
-};
-
-export function invalidateTopics(qc: QueryClient, topics: string[]) {
-  if (topics.includes("all")) {
-    qc.invalidateQueries();
-    return;
-  }
-  const keys = new Set(topics.flatMap((t) => topicKeys[t] ?? []));
-  for (const k of keys) qc.invalidateQueries({ queryKey: [k] });
-}
-
 export function useStats() {
-  return useQuery({ queryKey: qk.stats, queryFn: () => api.get<Stats>("/api/stats") });
+  return useQuery({ queryKey: qk.stats, queryFn: ({ signal }) => api.get<Stats>("/api/stats", signal) });
 }
 
 /** Where the bag keeps its thumbnails, and the space and memory they take. */
 export function useThumbSettings() {
-  return useQuery({ queryKey: qk.thumbSettings, queryFn: () => api.get<ThumbInfo>("/api/settings/thumbnails") });
+  return useQuery({ queryKey: qk.thumbSettings, queryFn: ({ signal }) => api.get<ThumbInfo>("/api/settings/thumbnails", signal) });
 }
 
 /** Changes where the bag keeps its thumbnails, as a job. */
@@ -99,13 +72,13 @@ export function useSetThumbMode() {
 }
 
 export function useTags() {
-  return useQuery({ queryKey: qk.tags, queryFn: () => api.get<Tag[]>("/api/tags"), staleTime: 10_000 });
+  return useQuery({ queryKey: qk.tags, queryFn: ({ signal }) => api.get<Tag[]>("/api/tags", signal), staleTime: 10_000 });
 }
 
 export function useImageIds(query: ImageQuery, sort: Sort, enabled = true) {
   return useQuery({
     queryKey: qk.ids(query, sort),
-    queryFn: () => api.post<{ ids: number[]; total: number }>("/api/images/ids", { query, sort }),
+    queryFn: ({ signal }) => api.post<{ ids: number[]; total: number }>("/api/images/ids", { query, sort }, signal),
     placeholderData: keepPreviousData,
     enabled,
   });
@@ -114,8 +87,8 @@ export function useImageIds(query: ImageQuery, sort: Sort, enabled = true) {
 export function useCount(query: ImageQuery, enabled = true) {
   return useQuery({
     queryKey: qk.count(query),
-    queryFn: () =>
-      api.post<{ count: number; pairs: number; description: string }>("/api/images/count", { query }),
+    queryFn: ({ signal }) =>
+      api.post<{ count: number; pairs: number; description: string }>("/api/images/count", { query }, signal),
     enabled,
     placeholderData: keepPreviousData,
   });
@@ -144,26 +117,26 @@ export function fetchImage(qc: QueryClient, id: number) {
 export function useImageDetail(id: number | undefined) {
   return useQuery({
     queryKey: qk.detail(id ?? 0),
-    queryFn: () => api.get<ImageDetail>(`/api/images/${id}`),
+    queryFn: ({ signal }) => api.get<ImageDetail>(`/api/images/${id}`, signal),
     enabled: id !== undefined && id > 0,
   });
 }
 
 export function useMetrics() {
-  return useQuery({ queryKey: qk.metrics, queryFn: () => api.get<Metric[]>("/api/metrics") });
+  return useQuery({ queryKey: qk.metrics, queryFn: ({ signal }) => api.get<Metric[]>("/api/metrics", signal) });
 }
 
 export function useRuns(metric = 0) {
   return useQuery({
     queryKey: qk.runs(metric),
-    queryFn: () => api.get<Run[]>(`/api/runs${metric ? `?metric=${metric}` : ""}`),
+    queryFn: ({ signal }) => api.get<Run[]>(`/api/runs${metric ? `?metric=${metric}` : ""}`, signal),
   });
 }
 
 export function useRankings(metricId: number) {
   return useQuery({
     queryKey: qk.rankings(metricId),
-    queryFn: () => api.get<Rankings>(`/api/metrics/${metricId}/rankings`),
+    queryFn: ({ signal }) => api.get<Rankings>(`/api/metrics/${metricId}/rankings`, signal),
     enabled: metricId > 0,
   });
 }
@@ -171,24 +144,24 @@ export function useRankings(metricId: number) {
 export function usePair(runId: number) {
   return useQuery({
     queryKey: qk.pair(runId),
-    queryFn: () => api.get<Pair>(`/api/runs/${runId}/next`),
+    queryFn: ({ signal }) => api.get<Pair>(`/api/runs/${runId}/next`, signal),
     enabled: runId > 0,
     staleTime: Infinity,
   });
 }
 
 export function useJobs() {
-  return useQuery({ queryKey: qk.jobs, queryFn: () => api.get<Job[]>("/api/jobs") });
+  return useQuery({ queryKey: qk.jobs, queryFn: ({ signal }) => api.get<Job[]>("/api/jobs", signal) });
 }
 
 export function useScans() {
-  return useQuery({ queryKey: qk.scans, queryFn: () => api.get<Scan[]>("/api/dedup/scans") });
+  return useQuery({ queryKey: qk.scans, queryFn: ({ signal }) => api.get<Scan[]>("/api/dedup/scans", signal) });
 }
 
 export function useScan(id: string | undefined, threshold: number) {
   return useQuery({
     queryKey: qk.scan(id ?? "", threshold),
-    queryFn: () => api.get<ScanView>(`/api/dedup/scans/${id}?threshold=${threshold}`),
+    queryFn: ({ signal }) => api.get<ScanView>(`/api/dedup/scans/${id}?threshold=${threshold}`, signal),
     enabled: !!id,
     placeholderData: keepPreviousData,
     retry: false,
@@ -198,24 +171,24 @@ export function useScan(id: string | undefined, threshold: number) {
 export function useAnalysisSettings() {
   return useQuery({
     queryKey: qk.analysisSettings,
-    queryFn: () => api.get<AnalysisSettingsView>("/api/analysis/settings"),
+    queryFn: ({ signal }) => api.get<AnalysisSettingsView>("/api/analysis/settings", signal),
     staleTime: 60_000,
   });
 }
 
 /** The local tagger's installation and process. */
 export function useTaggerStatus() {
-  return useQuery({ queryKey: qk.taggerStatus, queryFn: () => api.get<TaggerStatus>("/api/analysis/tagger") });
+  return useQuery({ queryKey: qk.taggerStatus, queryFn: ({ signal }) => api.get<TaggerStatus>("/api/analysis/tagger", signal) });
 }
 
 export function useAnalysisStats() {
-  return useQuery({ queryKey: qk.analysisStats, queryFn: () => api.get<PipelineStats[]>("/api/analysis/stats") });
+  return useQuery({ queryKey: qk.analysisStats, queryFn: ({ signal }) => api.get<PipelineStats[]>("/api/analysis/stats", signal) });
 }
 
 export function useAnalysisPlan(opts: AnalysisOptions, enabled = true) {
   return useQuery({
     queryKey: qk.analysisPlan(opts),
-    queryFn: () => api.post<AnalysisPlan>("/api/analysis/plan", opts),
+    queryFn: ({ signal }) => api.post<AnalysisPlan>("/api/analysis/plan", opts, signal),
     enabled: enabled && opts.pipelines.length > 0,
     placeholderData: keepPreviousData,
   });
@@ -224,7 +197,7 @@ export function useAnalysisPlan(opts: AnalysisOptions, enabled = true) {
 export function useFsList(path: string, enabled: boolean) {
   return useQuery({
     queryKey: qk.fs(path),
-    queryFn: () => api.get<FsListing>(`/api/fs/list?path=${encodeURIComponent(path)}`),
+    queryFn: ({ signal }) => api.get<FsListing>(`/api/fs/list?path=${encodeURIComponent(path)}`, signal),
     enabled,
     retry: false,
   });

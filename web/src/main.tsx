@@ -14,7 +14,11 @@ import { theme } from "./theme";
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 5_000 },
+    // PhotoBag runs on this machine or the local network, so what the browser
+    // says about being online does not matter: without "always", requests
+    // would wait for Wi-Fi to come back.
+    queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 5_000, networkMode: "always" },
+    mutations: { networkMode: "always" },
   },
 });
 

@@ -32,13 +32,13 @@ export const resultUrl = (batch: number, it: { imageId: number; newSha256?: stri
 export const originalViewUrl = (image: number) => tagged(`/api/images/${image}/original?view=1`);
 
 export function useReencodes() {
-  return useQuery({ queryKey: rk.batches, queryFn: () => api.get<ReencodeBatch[]>("/api/reencode") });
+  return useQuery({ queryKey: rk.batches, queryFn: ({ signal }) => api.get<ReencodeBatch[]>("/api/reencode", signal) });
 }
 
 export function useReencode(id: number) {
   return useQuery({
     queryKey: rk.batch(id),
-    queryFn: () => api.get<ReencodeDetail>(`/api/reencode/${id}`),
+    queryFn: ({ signal }) => api.get<ReencodeDetail>(`/api/reencode/${id}`, signal),
     enabled: id > 0,
   });
 }

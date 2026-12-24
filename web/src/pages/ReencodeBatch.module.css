@@ -1,7 +1,5 @@
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--mantine-spacing-sm);
+  flex: none;
 }
 
 .tile {
@@ -13,8 +11,6 @@
   overflow: hidden;
   cursor: pointer;
   background: var(--mantine-color-body);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 250px;
 }
 
 .tile:hover {
@@ -38,6 +34,11 @@
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+}
+
+.thumb:focus-visible {
+  outline: 3px solid var(--mantine-color-blue-5);
+  outline-offset: -3px;
 }
 
 .tile[data-dim] .thumb img {

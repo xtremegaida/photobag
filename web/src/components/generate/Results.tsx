@@ -19,6 +19,7 @@ import type { Generation, GenerationFailure, GenerationRun, GenerateRequest } fr
 import { formatDate, plural } from "../../lib/format";
 import { formatValue, gridLayout, inputLabel } from "../../lib/generate";
 import { rangeBetween } from "../../lib/selection";
+import { tileButton } from "../../lib/tile-button";
 import classes from "./Results.module.css";
 
 interface TileProps {
@@ -41,7 +42,17 @@ function Tile({ g, size, selected, onOpen, onSelect }: TileProps) {
       onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey ? onSelect(g.id, e) : onOpen(g.id))}
       title={g.applied.filter((a) => a.kind).map((a) => `${inputLabel(a)} = ${formatValue(a.value, 40)}`).join("\n")}
     >
-      <img src={generationThumb(g)} loading="lazy" alt="" draggable={false} />
+      <div
+        className={classes.open}
+        {...tileButton(
+          () => onOpen(g.id),
+          (e) => onSelect(g.id, e),
+        )}
+        tabIndex={0}
+        aria-label={`Open image ${g.repeat + 1}`}
+      >
+        <img src={generationThumb(g)} loading="lazy" alt="" draggable={false} />
+      </div>
       <Checkbox
         className={classes.check}
         size="xs"
@@ -132,8 +143,8 @@ function RunSection({
   return (
     <Paper withBorder p="sm" radius="md">
       <Stack gap="xs">
-        <Group justify="space-between" wrap="nowrap" align="flex-start">
-          <div style={{ minWidth: 0 }}>
+        <Group justify="space-between" align="flex-start" gap="xs">
+          <div style={{ flex: "1 1 240px", minWidth: 0 }}>
             <Group gap="xs">
               <Text fw={600} size="sm">
                 {run.workflowName}

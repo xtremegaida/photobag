@@ -31,19 +31,19 @@ export const zipUrl = (ids: number[]) => "/api/files/zip" + (ids.length ? "?" + 
 export function useFileListing(path: string) {
   return useQuery({
     queryKey: fk.at(path),
-    queryFn: () => api.get<FileListing>(`/api/files?path=${encodeURIComponent(path)}`),
+    queryFn: ({ signal }) => api.get<FileListing>(`/api/files?path=${encodeURIComponent(path)}`, signal),
     placeholderData: keepPreviousData,
     retry: (n, e) => n < 2 && (e as { status?: number }).status !== 404,
   });
 }
 
 export function useFileSummary() {
-  return useQuery({ queryKey: fk.summary, queryFn: () => api.get<FileSummary>("/api/files/summary") });
+  return useQuery({ queryKey: fk.summary, queryFn: ({ signal }) => api.get<FileSummary>("/api/files/summary", signal) });
 }
 
 /** Every folder, for choosing where to move things. */
 export function useFileFolders(enabled = true) {
-  return useQuery({ queryKey: fk.folders, queryFn: () => api.get<FileNode[]>("/api/files/folders"), enabled });
+  return useQuery({ queryKey: fk.folders, queryFn: ({ signal }) => api.get<FileNode[]>("/api/files/folders", signal), enabled });
 }
 
 function useFilesMutation<V, R>(fn: (v: V) => Promise<R>) {

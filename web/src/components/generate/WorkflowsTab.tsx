@@ -45,7 +45,7 @@ function WorkflowEditor({ id, onClose }: { id?: number; onClose: () => void }) {
   const [debounced] = useDebouncedValue(json, 400);
   const parsed = useQuery({
     queryKey: ["workflow-parse", debounced],
-    queryFn: () => api.post<WorkflowVersion>("/api/workflows/parse", { json: debounced }),
+    queryFn: ({ signal }) => api.post<WorkflowVersion>("/api/workflows/parse", { json: debounced }, signal),
     enabled: debounced.trim() !== "",
     retry: false,
   });

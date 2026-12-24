@@ -12,7 +12,6 @@ import {
   Text,
   Tooltip,
 } from "@mantine/core";
-import { useHotkeys } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
   IconArrowsMove,
@@ -53,6 +52,7 @@ import { invalidateTopics } from "../../api/hooks";
 import type { FileListing, FileNode } from "../../api/types";
 import { gatherDrop, gatherInput, hasOsFiles, type Gathered } from "../../lib/files";
 import { formatBytes, formatDate, plural } from "../../lib/format";
+import { usePageKeys } from "../../lib/page-keys";
 import { useUploads } from "../../stores/uploads";
 import { Confirm } from "../Confirm";
 import { FilePath, KindIcon, kindLabel, type FolderDrop } from "./common";
@@ -166,17 +166,12 @@ export function FileBrowser({ listing, path }: { listing: FileListing; path: str
   const childPath = (n: FileNode) => joinPath([path, n.name]);
   const open = (n: FileNode) => navigate(filesRoute(childPath(n)));
 
-  // Keys act on the list only while no dialog is open.
-  const dialog = naming !== null || !!moving || !!deleting || !!transfer || !!pending;
-  const key = (fn: () => unknown) => () => {
-    if (!dialog) fn();
-  };
-  useHotkeys([
-    ["mod+A", key(() => setSelected(new Set(rows.map((r) => r.id))))],
-    ["Escape", key(() => setSelected(new Set()))],
-    ["Delete", key(() => chosen.length && setDeleting(chosen))],
-    ["F2", key(() => chosen.length === 1 && setNaming(chosen[0]))],
-    ["Enter", key(() => chosen.length === 1 && open(chosen[0]))],
+  usePageKeys([
+    ["mod+A", () => setSelected(new Set(rows.map((r) => r.id)))],
+    ["Escape", () => setSelected(new Set())],
+    ["Delete", () => chosen.length && setDeleting(chosen)],
+    ["F2", () => chosen.length === 1 && setNaming(chosen[0])],
+    ["Enter", () => chosen.length === 1 && open(chosen[0])],
   ]);
 
   // --- uploads -------------------------------------------------------------

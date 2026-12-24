@@ -10,6 +10,17 @@
   user-select: none;
 }
 
+.open {
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.tile:has(.open:focus-visible) {
+  outline: 3px solid var(--mantine-color-blue-5);
+  outline-offset: -3px;
+}
+
 .tile img {
   width: 100%;
   height: 100%;
@@ -38,6 +49,7 @@
 }
 
 .tile:hover .check,
+.tile:focus-within .check,
 .tile[data-selected] .check,
 .selecting .check {
   opacity: 1;
@@ -85,6 +97,7 @@
 
 .grid th[data-row] {
   text-align: right;
+  min-width: 90px;
   max-width: 180px;
 }
 

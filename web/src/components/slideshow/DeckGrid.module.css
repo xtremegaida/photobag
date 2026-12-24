@@ -6,11 +6,6 @@
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md) var(--mantine-spacing-md);
 }
 
-.grid {
-  display: grid;
-  gap: 10px;
-}
-
 .tile {
   position: relative;
   aspect-ratio: 1;
@@ -24,8 +19,6 @@
   border-radius: var(--mantine-radius-sm);
   overflow: hidden;
   background: light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-6));
-  /* Paint only the slides in view (decks can be long). */
-  content-visibility: auto;
   outline: 2px solid transparent;
   outline-offset: -2px;
   transition:
@@ -46,6 +39,11 @@
 
 .tile[data-selected] .frame {
   outline: 3px solid var(--mantine-color-teal-5);
+  outline-offset: -3px;
+}
+
+.frame:focus-visible {
+  outline: 3px solid var(--mantine-color-blue-5);
   outline-offset: -3px;
 }
 
@@ -97,6 +95,7 @@
 }
 
 .tile:hover .check,
+.tile:focus-within .check,
 .tile[data-selected] .check,
 .scroller[data-selecting] .check {
   opacity: 1;

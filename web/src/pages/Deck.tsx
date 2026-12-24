@@ -20,7 +20,7 @@ import {
   Title,
   Tooltip,
 } from "@mantine/core";
-import { useDebouncedValue, useHotkeys, useLocalStorage, useMediaQuery } from "@mantine/hooks";
+import { useDebouncedValue, useLocalStorage, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
   IconArrowBarToLeft,
@@ -56,6 +56,7 @@ import { DeckGrid } from "../components/slideshow/DeckGrid";
 import { SettingsForm } from "../components/slideshow/SettingsForm";
 import { useStartSlideshow } from "../components/slideshow/start";
 import { plural } from "../lib/format";
+import { usePageKeys } from "../lib/page-keys";
 import { SORT_FIELDS } from "../lib/query-url";
 import { rangeBetween } from "../lib/selection";
 import { sameSettings, validSettings } from "../lib/slideshow";
@@ -330,15 +331,11 @@ export function DeckPage() {
     });
   };
 
-  useHotkeys(
-    open === null
-      ? [
-          ["mod+A", () => setSelected(new Set(ids))],
-          ["Escape", () => setSelected(new Set())],
-          ["Delete", removeChosen],
-        ]
-      : [],
-  );
+  usePageKeys([
+    ["mod+A", () => setSelected(new Set(ids))],
+    ["Escape", () => setSelected(new Set())],
+    ["Delete", removeChosen],
+  ]);
 
   if (error) {
     return (

@@ -18,30 +18,36 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconPlayerPlay, IconPlayerStop, IconTrash } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { errorMessage, shaThumbUrl, thumbUrl } from "../api/client";
 import { useDecide, useDeleteReencode, useReencode, useResumeReencode, useStopReencode } from "../api/reencode";
 import type { ReencodeItem } from "../api/types";
 import { Confirm } from "../components/Confirm";
 import { CompareView } from "../components/reencode/CompareView";
+import { TileGrid } from "../components/TileGrid";
 import { formatBytes, formatDate, plural } from "../lib/format";
 import { formatName, pickItems, psnrLabel, sizeChange, reencodeTitle, sizeStory, type ItemFilter, type ItemSort } from "../lib/reencode";
+import { tileButton } from "../lib/tile-button";
 import { batchSummary, stateColor, useBatchProgress } from "./Reencode";
 import classes from "./ReencodeBatch.module.css";
 
 const statusColor: Record<string, string> = { replaced: "teal", kept: "gray", skipped: "gray", failed: "red", pending: "blue" };
 
-function Tile({
+const Tile = memo(function Tile({
   item,
+  index,
+  tabIndex,
   selected,
   onToggle,
   onOpen,
 }: {
   item: ReencodeItem;
+  index: number;
+  tabIndex: 0 | -1;
   selected: boolean;
-  onToggle: () => void;
-  onOpen: () => void;
+  onToggle: (image: number) => void;
+  onOpen: (image: number) => void;
 }) {
   const ready = item.status === "ready";
   const q = ready ? psnrLabel(item.psnr) : undefined;
@@ -49,19 +55,26 @@ function Tile({
   return (
     <div
       className={classes.tile}
+      data-tile={index}
       data-selected={selected || undefined}
       data-dim={item.status === "skipped" || item.status === "failed" || item.status === "kept" || undefined}
-      onClick={onOpen}
+      onClick={() => onOpen(item.imageId)}
     >
-      <div className={classes.thumb}>
+      <div
+        className={classes.thumb}
+        {...tileButton(() => onOpen(item.imageId), ready ? () => onToggle(item.imageId) : undefined)}
+        tabIndex={tabIndex}
+        aria-label={`Compare ${item.name}`}
+      >
         <img src={ready && item.newSha256 ? shaThumbUrl(item.newSha256) : thumbUrl(item.imageId)} loading="lazy" alt="" draggable={false} />
       </div>
       {ready && (
         <Checkbox
           className={classes.check}
           checked={selected}
+          tabIndex={tabIndex}
           onClick={(e) => e.stopPropagation()}
-          onChange={onToggle}
+          onChange={() => onToggle(item.imageId)}
           aria-label={`Select ${item.name}`}
         />
       )}
@@ -104,7 +117,7 @@ function Tile({
       </div>
     </div>
   );
-}
+});
 
 /** One re-encode: progress, and the results to compare and decide on. */
 export function ReencodeBatchPage() {
@@ -122,6 +135,7 @@ export function ReencodeBatchPage() {
   const [comparing, setComparing] = useState<{ order: number[]; start: number } | null>(null);
   const [confirm, setConfirm] = useState<{ replace: boolean; ids?: number[] } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const byId = useMemo(() => new Map(items.map((it) => [it.imageId, it])), [items]);
@@ -129,6 +143,17 @@ export function ReencodeBatchPage() {
   // Show what needs attention: results to review, else everything.
   const shownFilter: ItemFilter = filter ?? (c?.ready ? "ready" : "all");
   const shown = useMemo(() => pickItems(items, shownFilter, sort), [items, shownFilter, sort]);
+  const onToggle = useCallback(
+    (image: number) =>
+      setSelected((s) => {
+        const next = new Set(s);
+        if (next.has(image)) next.delete(image);
+        else next.add(image);
+        return next;
+      }),
+    [],
+  );
+  const onOpen = useCallback((image: number) => setComparing({ order: shown.map((x) => x.imageId), start: image }), [shown]);
   const chosen = [...selected].filter((x) => byId.get(x)?.status === "ready");
 
   if (isLoading) return <Loader m="md" />;
@@ -171,7 +196,7 @@ export function ReencodeBatchPage() {
   const confirmCount = confirm ? (confirm.ids ?? readyItems.map((it) => it.imageId)).length : 0;
 
   return (
-    <Stack gap="md" p="md" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+    <Stack ref={setScroller} gap="md" p="md" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
       <Group justify="space-between" align="flex-start" wrap="wrap">
         <div style={{ minWidth: 0, flex: 1 }}>
           <Group gap="xs">
@@ -304,22 +329,19 @@ export function ReencodeBatchPage() {
         <EmptyState title="Nothing here" description={running ? "Results appear as they are made." : "Choose another view above."} />
       ) : (
         <div className={classes.grid}>
-          {shown.map((it) => (
-            <Tile
-              key={it.imageId}
-              item={it}
-              selected={selected.has(it.imageId)}
-              onToggle={() =>
-                setSelected((s) => {
-                  const next = new Set(s);
-                  if (next.has(it.imageId)) next.delete(it.imageId);
-                  else next.add(it.imageId);
-                  return next;
-                })
-              }
-              onOpen={() => setComparing({ order: shown.map((x) => x.imageId), start: it.imageId })}
-            />
-          ))}
+          <TileGrid scroller={scroller} count={shown.length} min={200} gap={12} height={() => 212} measured>
+            {(i, { tabIndex }) => (
+              <Tile
+                key={shown[i].imageId}
+                item={shown[i]}
+                index={i}
+                tabIndex={tabIndex}
+                selected={selected.has(shown[i].imageId)}
+                onToggle={onToggle}
+                onOpen={onOpen}
+              />
+            )}
+          </TileGrid>
         </div>
       )}
 

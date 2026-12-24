@@ -66,6 +66,10 @@ pages.
   matching".
 - **Bulk actions:** tag, untag, add to a slide deck, play as a slideshow,
   export, score, re-encode, and move to the trash.
+- **Keyboard:** the arrow keys (also Home, End, Page Up and Page Down) move
+  between images, Enter opens one, Space selects it and Esc clears the
+  selection. Slide decks, re-encode results and rankings work without a
+  mouse too.
 - **Lightbox:** ← and → to browse, inline rename, a tag editor that picks
   existing tags or creates new ones, metadata, and per-metric scores.
 - **Tags page:** rename a tag, merge by renaming onto an existing tag, or

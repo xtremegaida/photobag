@@ -28,6 +28,7 @@ import { Page } from "../components/Page";
 import { QueryBuilder } from "../components/QueryBuilder";
 import { RecentJobs } from "../components/RecentJobs";
 import { formatBytes, formatTaken, percent, plural } from "../lib/format";
+import { tileButton } from "../lib/tile-button";
 import { useJobStore } from "../stores/jobs";
 import classes from "./Dedup.module.css";
 
@@ -71,6 +72,8 @@ function ClusterCard({
     Object.fromEntries(cluster.members.map((id) => [id, cluster.proposed.includes(id) ? "delete" : "keep"])),
   );
   const [compare, setCompare] = useState<number | null>(null);
+  // The keeper is compared with the first of the others.
+  const compareWith = (id: number) => setCompare(id === keeper ? (cluster.members.find((m) => m !== keeper) ?? null) : id);
   const resolve = useResolve();
   const sims = new Map(cluster.members.map((id, i) => [id, cluster.keeperSim[i]]));
   const markOf = (id: number): Mark => (id === keeper ? "keep" : (marks[id] ?? "keep"));
@@ -120,7 +123,10 @@ function ClusterCard({
                   src={thumbUrl(id)}
                   alt={im?.name}
                   loading="lazy"
-                  onClick={() => setCompare(id === keeper ? (cluster.members.find((m) => m !== keeper) ?? null) : id)}
+                  onClick={() => compareWith(id)}
+                  {...tileButton(() => compareWith(id))}
+                  tabIndex={0}
+                  aria-label={`Compare ${im?.name ?? `image ${id}`}`}
                 />
                 <Stack gap={4} mt={6}>
                   <Group gap={4} wrap="nowrap" justify="space-between">
@@ -128,7 +134,14 @@ function ClusterCard({
                       {im?.name ?? `#${id}`}
                     </Text>
                     <Tooltip label={id === keeper ? "Kept image (duplicates merge into it)" : "Make this the kept image"}>
-                      <ActionIcon variant="subtle" color="yellow" size="sm" onClick={() => setKeeper(id)}>
+                      <ActionIcon
+                        variant="subtle"
+                        color="yellow"
+                        size="sm"
+                        onClick={() => setKeeper(id)}
+                        aria-label={`Keep ${im?.name ?? `image ${id}`}`}
+                        aria-pressed={id === keeper}
+                      >
                         {id === keeper ? <IconStarFilled size={16} /> : <IconStar size={16} />}
                       </ActionIcon>
                     </Tooltip>

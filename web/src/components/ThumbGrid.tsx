@@ -1,10 +1,10 @@
 import { Checkbox } from "@mantine/core";
-import { useElementSize, useMergedRef } from "@mantine/hooks";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { memo, useState, type MouseEvent, type ReactNode } from "react";
 import { thumbUrl } from "../api/client";
 import { useImage } from "../api/hooks";
+import { tileButton } from "../lib/tile-button";
 import classes from "./ThumbGrid.module.css";
+import { TileGrid } from "./TileGrid";
 
 export interface ThumbGridProps {
   ids: number[];
@@ -24,7 +24,10 @@ export interface ThumbGridProps {
 
 const GAP = 6;
 
-/** A virtualised grid of square thumbnails. */
+/**
+ * A virtualised grid of square thumbnails. From the keyboard, the arrow
+ * keys move between them, Enter opens one and Space selects it.
+ */
 export function ThumbGrid({
   ids,
   size,
@@ -37,64 +40,32 @@ export function ThumbGrid({
   badge,
   scrollToIndex,
 }: ThumbGridProps) {
-  const { ref: sizeRef, width } = useElementSize();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const ref = useMergedRef(sizeRef, scrollRef);
-  const inner = Math.max(0, width);
-  const cols = Math.max(1, Math.floor((inner + GAP) / (size + GAP)));
-  const tile = Math.max(40, Math.floor((inner - GAP * (cols - 1)) / cols));
-  const rows = Math.ceil(ids.length / cols);
-
-  const virtualizer = useVirtualizer({
-    count: rows,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => tile + GAP,
-    overscan: 3,
-  });
-
-  useEffect(() => {
-    virtualizer.measure();
-  }, [tile, cols, virtualizer]);
-
-  useEffect(() => {
-    if (scrollToIndex !== undefined && scrollToIndex >= 0) {
-      virtualizer.scrollToIndex(Math.floor(scrollToIndex / cols), { align: "auto" });
-    }
-  }, [scrollToIndex, cols, virtualizer]);
-
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const selecting = !!selected && selected.size > 0;
   return (
     <div
-      ref={ref}
+      ref={setScroller}
       className={classes.scroller}
       data-selecting={selecting || undefined}
       data-captions={captions || undefined}
     >
-      {width > 0 && (
-        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-          {virtualizer.getVirtualItems().map((row) => {
-            const start = row.index * cols;
-            return (
-              <div key={row.key} className={classes.row} style={{ top: row.start, height: tile, gap: GAP }}>
-                {ids.slice(start, start + cols).map((id, k) => (
-                  <Thumb
-                    key={id}
-                    id={id}
-                    index={start + k}
-                    size={tile}
-                    selected={selected?.has(id) ?? false}
-                    focused={focused === start + k}
-                    fit={fit}
-                    onOpen={onOpen}
-                    onSelect={onSelect}
-                    badge={badge?.(id)}
-                  />
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <TileGrid scroller={scroller} count={ids.length} min={size} gap={GAP} height={(w) => w} show={scrollToIndex}>
+        {(index, { width, tabIndex }) => (
+          <Thumb
+            key={ids[index]}
+            id={ids[index]}
+            index={index}
+            size={width}
+            tabIndex={tabIndex}
+            selected={selected?.has(ids[index]) ?? false}
+            focused={focused === index}
+            fit={fit}
+            onOpen={onOpen}
+            onSelect={onSelect}
+            badge={badge?.(ids[index])}
+          />
+        )}
+      </TileGrid>
     </div>
   );
 }
@@ -103,6 +74,7 @@ interface ThumbProps {
   id: number;
   index: number;
   size: number;
+  tabIndex: 0 | -1;
   selected: boolean;
   focused: boolean;
   fit?: boolean;
@@ -111,7 +83,7 @@ interface ThumbProps {
   badge?: ReactNode;
 }
 
-const Thumb = memo(function Thumb({ id, index, size, selected, focused, fit, onOpen, onSelect, badge }: ThumbProps) {
+const Thumb = memo(function Thumb({ id, index, size, tabIndex, selected, focused, fit, onOpen, onSelect, badge }: ThumbProps) {
   const { data: im } = useImage(id);
   const click = (e: MouseEvent) => {
     if (onSelect && (e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -125,17 +97,26 @@ const Thumb = memo(function Thumb({ id, index, size, selected, focused, fit, onO
     <div
       className={classes.tile}
       style={{ width: size, height: size }}
+      data-tile={index}
       data-selected={selected || undefined}
       data-focused={focused || undefined}
       data-fit={fit || undefined}
       onClick={click}
       title={im ? `${im.name}${im.tags.length ? ` — ${im.tags.join(", ")}` : ""}` : undefined}
     >
-      <img src={thumbUrl(id)} loading="lazy" decoding="async" draggable={false} alt={im?.caption || im?.name || ""} />
+      <div
+        className={classes.open}
+        {...tileButton(() => onOpen(index), onSelect && ((e) => onSelect(id, e.shiftKey)))}
+        tabIndex={tabIndex}
+        aria-label={im?.name ?? `Image ${index + 1}`}
+      >
+        <img src={thumbUrl(id)} loading="lazy" decoding="async" draggable={false} alt={im?.caption || im?.name || ""} />
+      </div>
       {onSelect && (
         <Checkbox
           className={classes.check}
           checked={selected}
+          tabIndex={tabIndex}
           size="sm"
           radius="xl"
           onClick={(e) => {

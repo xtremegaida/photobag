@@ -1,36 +1,58 @@
-import { Alert, Badge, Button, Card, Center, Group, Loader, ScrollArea, SimpleGrid, Stack, Table, Text, Title, Tooltip } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Center,
+  Group,
+  Loader,
+  ScrollArea,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  Title,
+  Tooltip,
+  UnstyledButton,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPhoto, IconPlus, IconRefresh } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, errorMessage, thumbUrl } from "../api/client";
 import { invalidateTopics, useImage, useRankings } from "../api/hooks";
 import type { Ranking } from "../api/types";
 import { Lightbox } from "../components/Lightbox";
+import { useRows } from "../components/useRows";
 import { formatDate, plural } from "../lib/format";
 
-function Row({ r, max, min, onOpen }: { r: Ranking; max: number; min: number; onOpen: () => void }) {
+const ROW = 65;
+
+const Row = memo(function Row({ r, max, min, onOpen }: { r: Ranking; max: number; min: number; onOpen: (image: number) => void }) {
   const { data: im } = useImage(r.imageId);
   const width = max > min ? ((r.score - min) / (max - min)) * 100 : 50;
   return (
-    <Table.Tr style={{ cursor: "pointer" }} onClick={onOpen}>
+    <Table.Tr style={{ cursor: "pointer", height: ROW }} onClick={() => onOpen(r.imageId)}>
       <Table.Td w={50} ta="right" fw={600}>
         {r.rank}
       </Table.Td>
       <Table.Td w={72}>
-        <img
-          src={thumbUrl(r.imageId)}
-          alt=""
-          loading="lazy"
-          style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, display: "block" }}
-        />
+        {/* (Its click is the row's.) */}
+        <UnstyledButton aria-label={`Open ${im?.name ?? `image ${r.imageId}`}`} style={{ display: "block", borderRadius: 6 }}>
+          <img
+            src={thumbUrl(r.imageId)}
+            alt=""
+            loading="lazy"
+            style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, display: "block" }}
+          />
+        </UnstyledButton>
       </Table.Td>
       <Table.Td>
-        <Text size="sm" truncate maw={320}>
+        <Text size="sm" truncate>
           {im?.name ?? `#${r.imageId}`}
         </Text>
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" truncate title={im?.tags.join(", ")}>
           {im?.tags.join(", ")}
         </Text>
       </Table.Td>
@@ -64,6 +86,51 @@ function Row({ r, max, min, onOpen }: { r: Ranking; max: number; min: number; on
       </Table.Td>
     </Table.Tr>
   );
+});
+
+function RankingTable({
+  rankings,
+  scroller,
+  onOpen,
+}: {
+  rankings: Ranking[];
+  scroller: HTMLElement | null;
+  onOpen: (image: number) => void;
+}) {
+  const body = useRef<HTMLTableSectionElement>(null);
+  const { rows, before, after } = useRows({ scroller, body, count: rankings.length, height: ROW });
+  const max = rankings[0]?.score ?? 0;
+  const min = rankings[rankings.length - 1]?.score ?? 0;
+  return (
+    <Table highlightOnHover verticalSpacing={4} layout="fixed" miw={760}>
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th ta="right" w={60}>
+            #
+          </Table.Th>
+          <Table.Th w={76} />
+          <Table.Th>Image</Table.Th>
+          <Table.Th w={240}>Score</Table.Th>
+          <Table.Th ta="center" w={90}>
+            <Tooltip label="After cancellation">
+              <span>Net W–L</span>
+            </Tooltip>
+          </Table.Th>
+          <Table.Th ta="center" w={90}>
+            All W–L
+          </Table.Th>
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody ref={body}>
+        {before > 0 && <tr style={{ height: before }} />}
+        {rows.map((row) => {
+          const r = rankings[row.index];
+          return <Row key={r.imageId} r={r} max={max} min={min} onOpen={onOpen} />;
+        })}
+        {after > 0 && <tr style={{ height: after }} />}
+      </Table.Tbody>
+    </Table>
+  );
 }
 
 export function RankingsPage() {
@@ -71,6 +138,7 @@ export function RankingsPage() {
   const { data, error, isLoading, isFetching } = useRankings(metricId);
   const qc = useQueryClient();
   const [open, setOpen] = useState<number | null>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const ids = useMemo(() => data?.rankings.map((r) => r.imageId) ?? [], [data]);
   const recalc = async () => {
     try {
@@ -93,10 +161,8 @@ export function RankingsPage() {
       </Center>
     );
   const { metric, rankings } = data;
-  const max = rankings[0]?.score ?? 0;
-  const min = rankings[rankings.length - 1]?.score ?? 0;
   return (
-    <ScrollArea style={{ flex: 1 }}>
+    <ScrollArea style={{ flex: 1 }} viewportRef={setScroller}>
       <Stack p="md" gap="md" maw={1100}>
         <Group justify="space-between" align="flex-start">
           <div>
@@ -148,27 +214,7 @@ export function RankingsPage() {
         {rankings.length === 0 ? (
           <Text c="dimmed">No comparisons yet for this metric.</Text>
         ) : (
-          <Table highlightOnHover verticalSpacing={4}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th ta="right">#</Table.Th>
-                <Table.Th />
-                <Table.Th>Image</Table.Th>
-                <Table.Th>Score</Table.Th>
-                <Table.Th ta="center">
-                  <Tooltip label="After cancellation">
-                    <span>Net W–L</span>
-                  </Tooltip>
-                </Table.Th>
-                <Table.Th ta="center">All W–L</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {rankings.map((r) => (
-                <Row key={r.imageId} r={r} max={max} min={min} onOpen={() => setOpen(r.imageId)} />
-              ))}
-            </Table.Tbody>
-          </Table>
+          <RankingTable rankings={rankings} scroller={scroller} onOpen={setOpen} />
         )}
         {rankings.length > 0 && (
           <Badge variant="light" color="gray">

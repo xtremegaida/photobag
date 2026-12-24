@@ -18,13 +18,13 @@ export interface DeckImages {
 }
 
 export function useDecks() {
-  return useQuery({ queryKey: dk.decks, queryFn: () => api.get<Deck[]>("/api/decks") });
+  return useQuery({ queryKey: dk.decks, queryFn: ({ signal }) => api.get<Deck[]>("/api/decks", signal) });
 }
 
 export function useDeck(id: number | undefined) {
   return useQuery({
     queryKey: dk.deck(id ?? 0),
-    queryFn: () => api.get<DeckDetail>(`/api/decks/${id}`),
+    queryFn: ({ signal }) => api.get<DeckDetail>(`/api/decks/${id}`, signal),
     enabled: !!id && id > 0,
   });
 }

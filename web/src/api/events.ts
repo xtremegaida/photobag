@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useJobStore } from "../stores/jobs";
 import { api, bagTag } from "./client";
-import { invalidateTopics } from "./hooks";
+import { invalidateTopics } from "./invalidate";
 import type { BackupDownload, Job } from "./types";
 
 const finishedTopics: Record<string, string[]> = {
@@ -78,12 +78,12 @@ export function useServerEvents() {
           const prev = useJobStore.getState().jobs[job.id];
           useJobStore.getState().upsert(job);
           if (prev?.status !== job.status && (job.status === "done" || job.status === "failed" || job.status === "cancelled")) {
-            invalidateTopics(qc, finishedTopics[job.kind] ?? []);
+            invalidateTopics(qc, finishedTopics[job.kind] ?? [], true);
             qc.invalidateQueries({ queryKey: ["jobs"] });
             maybeDownload(job);
           }
         } else if (ev.type === "changed") {
-          invalidateTopics(qc, (ev.data as { topics: string[] }).topics);
+          invalidateTopics(qc, (ev.data as { topics: string[] }).topics, true);
         }
       };
     };

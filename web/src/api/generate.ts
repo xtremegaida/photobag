@@ -41,7 +41,7 @@ export const generationOriginal = (g: GenerationRef, download = false) =>
 export const generationWorkflowUrl = (id: number) => `/api/generations/${id}/workflow?download=1`;
 
 export function useComfySettings() {
-  return useQuery({ queryKey: gk.settings, queryFn: () => api.get<ComfySettings>("/api/comfy/settings") });
+  return useQuery({ queryKey: gk.settings, queryFn: ({ signal }) => api.get<ComfySettings>("/api/comfy/settings", signal) });
 }
 
 /** ComfyUI's definitions of node classes (input types, choices, ranges). */
@@ -49,7 +49,7 @@ export function useComfyNodes(classes: string[], enabled = true) {
   const sorted = [...classes].sort();
   return useQuery({
     queryKey: gk.nodes(sorted),
-    queryFn: () => api.get<ComfyNodes>(`/api/comfy/nodes?${sorted.map((c) => `class=${encodeURIComponent(c)}`).join("&")}`),
+    queryFn: ({ signal }) => api.get<ComfyNodes>(`/api/comfy/nodes?${sorted.map((c) => `class=${encodeURIComponent(c)}`).join("&")}`, signal),
     enabled: enabled && sorted.length > 0,
     staleTime: 60_000,
     placeholderData: keepPreviousData,
@@ -57,13 +57,13 @@ export function useComfyNodes(classes: string[], enabled = true) {
 }
 
 export function useWorkflows() {
-  return useQuery({ queryKey: gk.workflows, queryFn: () => api.get<WorkflowTemplate[]>("/api/workflows") });
+  return useQuery({ queryKey: gk.workflows, queryFn: ({ signal }) => api.get<WorkflowTemplate[]>("/api/workflows", signal) });
 }
 
 export function useWorkflow(id: number | undefined) {
   return useQuery({
     queryKey: gk.workflow(id ?? 0),
-    queryFn: () => api.get<WorkflowDetail>(`/api/workflows/${id}`),
+    queryFn: ({ signal }) => api.get<WorkflowDetail>(`/api/workflows/${id}`, signal),
     enabled: !!id,
   });
 }
@@ -71,20 +71,20 @@ export function useWorkflow(id: number | undefined) {
 export function useWorkflowVersion(id: number | undefined) {
   return useQuery({
     queryKey: gk.version(id ?? 0),
-    queryFn: () => api.get<WorkflowVersion>(`/api/workflow-versions/${id}`),
+    queryFn: ({ signal }) => api.get<WorkflowVersion>(`/api/workflow-versions/${id}`, signal),
     enabled: !!id,
     staleTime: Infinity, // versions never change
   });
 }
 
 export function useExperiments() {
-  return useQuery({ queryKey: gk.experiments, queryFn: () => api.get<ExperimentView[]>("/api/experiments") });
+  return useQuery({ queryKey: gk.experiments, queryFn: ({ signal }) => api.get<ExperimentView[]>("/api/experiments", signal) });
 }
 
 export function useExperiment(id: number) {
   return useQuery({
     queryKey: gk.experiment(id),
-    queryFn: () => api.get<ExperimentView>(`/api/experiments/${id}`),
+    queryFn: ({ signal }) => api.get<ExperimentView>(`/api/experiments/${id}`, signal),
     enabled: id > 0,
     retry: false,
   });
@@ -93,7 +93,7 @@ export function useExperiment(id: number) {
 export function useGenerations(experimentId: number, moved: boolean) {
   return useQuery({
     queryKey: gk.generations(experimentId, moved),
-    queryFn: () => api.get<Generation[]>(`/api/experiments/${experimentId}/generations${moved ? "?moved=1" : ""}`),
+    queryFn: ({ signal }) => api.get<Generation[]>(`/api/experiments/${experimentId}/generations${moved ? "?moved=1" : ""}`, signal),
     enabled: experimentId > 0,
     placeholderData: keepPreviousData,
   });
@@ -102,7 +102,7 @@ export function useGenerations(experimentId: number, moved: boolean) {
 export function useGeneration(id: number | undefined) {
   return useQuery({
     queryKey: gk.generation(id ?? 0),
-    queryFn: () => api.get<GenerationDetail>(`/api/generations/${id}`),
+    queryFn: ({ signal }) => api.get<GenerationDetail>(`/api/generations/${id}`, signal),
     enabled: !!id,
   });
 }
@@ -110,7 +110,7 @@ export function useGeneration(id: number | undefined) {
 export function useGenerationRuns(experimentId: number) {
   return useQuery({
     queryKey: gk.runs(experimentId),
-    queryFn: () => api.get<GenerationRun[]>(`/api/experiments/${experimentId}/runs`),
+    queryFn: ({ signal }) => api.get<GenerationRun[]>(`/api/experiments/${experimentId}/runs`, signal),
     enabled: experimentId > 0,
   });
 }
@@ -118,7 +118,7 @@ export function useGenerationRuns(experimentId: number) {
 export function usePlan(experimentId: number, req: GenerateRequest, enabled: boolean) {
   return useQuery({
     queryKey: gk.plan(experimentId, req),
-    queryFn: () => api.post<PlanSummary>(`/api/experiments/${experimentId}/plan`, { request: req }),
+    queryFn: ({ signal }) => api.post<PlanSummary>(`/api/experiments/${experimentId}/plan`, { request: req }, signal),
     enabled: enabled && experimentId > 0,
     placeholderData: keepPreviousData,
   });
