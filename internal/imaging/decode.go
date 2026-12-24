@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
@@ -13,6 +14,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 
+	"github.com/gen2brain/jpegn"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 	"golang.org/x/image/webp"
@@ -79,7 +81,7 @@ func Decode(f Format, b []byte) (img image.Image, err error) {
 	r := bytes.NewReader(b)
 	switch f {
 	case JPEG:
-		img, err = jpeg.Decode(r)
+		img, err = decodeJPEG(b)
 	case PNG:
 		img, err = png.Decode(r)
 	case GIF:
@@ -105,6 +107,43 @@ func Decode(f Format, b []byte) (img image.Image, err error) {
 		return nil, fmt.Errorf("decoding %s: %w", f, err)
 	}
 	return img, nil
+}
+
+// decodeJPEG decodes with jpegn, which is two to three times as fast as the
+// standard library. It leaves to the standard library what it might get
+// wrong: CMYK, whose inversion differs between decoders, and files that were
+// cut short, for which jpegn makes up the rest instead of reporting it.
+func decodeJPEG(b []byte) (image.Image, error) {
+	c, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if c.ColorModel != color.CMYKModel && jpegComplete(b) {
+		if img, err := jpegn.Decode(bytes.NewReader(b)); err == nil && img.Bounds() == image.Rect(0, 0, c.Width, c.Height) {
+			return img, nil
+		}
+	}
+	return jpeg.Decode(bytes.NewReader(b))
+}
+
+// jpegComplete reports whether the picture's data ends with the marker that
+// says so.
+func jpegComplete(b []byte) bool {
+	for i := 2; i+4 <= len(b) && b[i] == 0xFF; {
+		m := b[i+1]
+		if m == 0xFF || m == 0x01 || 0xD0 <= m && m <= 0xD8 { // fill byte, or a marker alone
+			i++
+			if m != 0xFF {
+				i++
+			}
+			continue
+		}
+		if m == 0xDA { // the scan: a 0xFF byte in it is followed by 0
+			return bytes.Contains(b[i:], []byte{0xFF, 0xD9})
+		}
+		i += 2 + int(b[i+2])<<8 + int(b[i+3])
+	}
+	return false
 }
 
 // webpFirstFrame rebuilds the first frame of an animated WebP as a still

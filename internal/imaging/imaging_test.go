@@ -7,7 +7,11 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"image/jpeg"
+	"reflect"
 	"testing"
+
+	"github.com/gen2brain/jpegn"
 
 	"photobag/internal/testimg"
 )
@@ -344,6 +348,61 @@ func TestAnimatedWebPLossyAlpha(t *testing.T) {
 	}
 	if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
 		t.Error("the first frame differs from the same image as a still")
+	}
+}
+
+// The fast decoder must give the standard library's picture, and leave to
+// it what is damaged.
+func TestJPEGDecoders(t *testing.T) {
+	src := testimg.Scene(4, 200, 150)
+	files := map[string][]byte{"baseline": testimg.JPEG(src, 90, testimg.EXIF{Orientation: 6})}
+	for name, o := range map[string]jpegn.EncodeOptions{
+		"progressive": {Quality: 88, Progressive: true},
+		"444":         {Quality: 90, Subsampling: jpegn.Subsample444},
+		"422":         {Quality: 90, Subsampling: jpegn.Subsample422},
+		"grey":        {Quality: 90, Subsampling: jpegn.SubsampleGray},
+	} {
+		var buf bytes.Buffer
+		if err := jpegn.Encode(&buf, src, &o); err != nil {
+			t.Fatal(err)
+		}
+		files[name] = buf.Bytes()
+	}
+	for name, b := range files {
+		if !jpegComplete(b) {
+			t.Errorf("%s: taken for incomplete", name)
+		}
+		want, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Decode(JPEG, b)
+		if err != nil || got.Bounds() != want.Bounds() || reflect.TypeOf(got) != reflect.TypeOf(want) {
+			t.Fatalf("%s: %T %v, want %T", name, got, err, want)
+		}
+		worst := 0
+		for y := range want.Bounds().Dy() {
+			for x := range want.Bounds().Dx() {
+				w, g := color.RGBAModel.Convert(want.At(x, y)).(color.RGBA), color.RGBAModel.Convert(got.At(x, y)).(color.RGBA)
+				for _, p := range [][2]uint8{{w.R, g.R}, {w.G, g.G}, {w.B, g.B}} {
+					worst = max(worst, max(int(p[0])-int(p[1]), int(p[1])-int(p[0])))
+				}
+			}
+		}
+		if worst > 4 {
+			t.Errorf("%s: a pixel differs by %d", name, worst)
+		}
+		// A file cut short is refused, as before, not made up.
+		if _, err := Decode(JPEG, b[:len(b)*2/3]); err == nil {
+			t.Errorf("%s: a truncated file was decoded", name)
+		}
+		for n := range len(b) {
+			if n%37 == 0 {
+				broken := bytes.Clone(b)
+				broken[n] ^= 0x55
+				Decode(JPEG, broken) // must not panic or hang
+			}
+		}
 	}
 }
 

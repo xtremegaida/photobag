@@ -374,6 +374,21 @@ func (s *Server) imageOriginal(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// A browser that has it already is told so without reading it.
+	blobID, _, err := library.BlobInfo(r.Context(), s.b, id)
+	if err != nil {
+		return err
+	}
+	sha, err := library.BlobSHA(r.Context(), s.b, blobID)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", `"`+sha+`"`)
+	w.Header().Set("Cache-Control", "private, no-cache") // re-encoding replaces originals
+	if r.Header.Get("If-None-Match") == `"`+sha+`"` {
+		w.WriteHeader(http.StatusNotModified)
+		return nil
+	}
 	select {
 	case originalSlots <- struct{}{}:
 	case <-r.Context().Done():
@@ -384,14 +399,8 @@ func (s *Server) imageOriginal(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	w.Header().Set("ETag", `"`+blob.Image.SHA256+`"`) // it may just have been replaced
 	f := imaging.Format(blob.Image.Format)
-	etag := `"` + blob.Image.SHA256 + `"`
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache") // re-encoding replaces originals
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return nil
-	}
 	data := blob.Data
 	// ?view=1 asks for something any browser shows upright and unaltered:
 	// formats browsers do not show, or whose orientation they might not

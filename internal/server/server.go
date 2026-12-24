@@ -237,7 +237,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	go s.watchExternalChanges()
 	go s.idleCheckpoint()
-	s.refreshIfOutdated()
+	go s.refreshIfOutdated()
 	go s.expireTemporaryFiles()
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(s.ln) }()
@@ -292,7 +292,8 @@ func (s *Server) watchExternalChanges() {
 }
 
 // refreshIfOutdated queues a job regenerating thumbnails/thumbprints that
-// are missing or were made by an older thumbprint version.
+// are missing or were made by an older thumbprint version. Finding them
+// reads a page of every thumbnail, so nothing waits for it.
 func (s *Server) refreshIfOutdated() {
 	n, err := importer.Outdated(s.ctx, s.b)
 	if err != nil || n == 0 {

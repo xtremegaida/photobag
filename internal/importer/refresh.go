@@ -36,11 +36,13 @@ func outdatedSQL(ctx context.Context, b *bag.Bag, cols string) (string, []any, e
 	if err != nil {
 		return "", nil, err
 	}
-	return `SELECT ` + cols + ` FROM blobs bl
+	q := `SELECT ` + cols + ` FROM blobs bl
 		LEFT JOIN fingerprints f ON f.blob_id = bl.id
-		LEFT JOIN thumbnails th ON th.blob_id = bl.id
-		WHERE f.blob_id IS NULL OR f.version < ? OR (th.blob_id IS NULL AND ?)`,
-		[]any{imaging.FingerprintVersion, mode == library.ThumbsStored}, nil
+		WHERE f.blob_id IS NULL OR f.version < ?`
+	if mode == library.ThumbsStored {
+		q += ` OR NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.blob_id = bl.id)`
+	}
+	return q, []any{imaging.FingerprintVersion}, nil
 }
 
 // Refresh regenerates missing or outdated thumbnails and thumbprints, for
