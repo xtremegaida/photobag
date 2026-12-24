@@ -190,6 +190,20 @@ func (w *Workflow) Clone() *Workflow {
 	return c
 }
 
+// again returns a copy whose images ComfyUI sends even if it has just made
+// them. It runs a node again only when an input changed, and counts inputs
+// the node does not know, which are otherwise ignored. So the nodes that
+// return images get a new one, and the work before them stays cached.
+func (w *Workflow) again(mark string) *Workflow {
+	c := w.Clone()
+	_, outputs := c.Outputs()
+	v, _ := json.Marshal(mark)
+	for _, id := range outputs {
+		c.nodes[id].inputs.set("photobag_again", v)
+	}
+	return c
+}
+
 // JSON renders the workflow indented, like ComfyUI's export. The result is
 // canonical: the same workflow always renders the same bytes.
 func (w *Workflow) JSON() []byte {

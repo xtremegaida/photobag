@@ -290,11 +290,11 @@ func TestResumeAPI(t *testing.T) {
 	if st := resume(exp.ID, 1); st != http.StatusBadRequest {
 		t.Errorf("finishing a whole run: %d", st)
 	}
-	// Stopped before it got to anything, as after a crash.
-	if _, err := b.W.Exec("UPDATE generation_runs SET status = 'cancelled', todo = '[0]', done = 2"); err != nil {
+	// The last image never arrived, though ComfyUI made it and has it cached.
+	if _, err := b.W.Exec("UPDATE generation_runs SET status = 'cancelled', todo = '[2]', done = 2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.W.Exec("DELETE FROM generations WHERE repeat = 0"); err != nil {
+	if _, err := b.W.Exec("DELETE FROM generations WHERE repeat = 2"); err != nil {
 		t.Fatal(err)
 	}
 	if st := resume(exp.ID+1, 1); st != http.StatusNotFound {

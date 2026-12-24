@@ -411,6 +411,16 @@ func TestRunner(t *testing.T) {
 	if e := rec.errs[0]; !errors.Is(e, comfy.ErrNoImages) || !strings.Contains(e.Error(), "cached") {
 		t.Errorf("cached prompt: %v", e)
 	}
+	// Unless asked for again, which leaves the prompt itself as it is.
+	before := string(batch.JSON())
+	rec = newRecorder()
+	again := &comfy.Runner{Client: r.Client, Again: true}
+	if err := again.Run(ctx, []*comfy.Workflow{batch}, rec.events()); err != nil {
+		t.Fatal(err)
+	}
+	if rec.errs[0] != nil || len(rec.images[0]) == 0 || string(batch.JSON()) != before {
+		t.Errorf("prompt run again: %d images, %v", len(rec.images[0]), rec.errs[0])
+	}
 
 	// Save Image outputs are downloaded.
 	rec = newRecorder()

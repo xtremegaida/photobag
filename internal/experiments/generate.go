@@ -201,7 +201,7 @@ func Resume(ctx context.Context, b *bag.Bag, runID int64, opts GenerateOptions, 
 	if len(g.prompts) != run.Prompts {
 		return nil, invalidf("this run was planned differently: start a new one with its settings")
 	}
-	g.runID, g.experimentID = run.ID, run.ExperimentID
+	g.runID, g.experimentID, g.resumed = run.ID, run.ExperimentID, true
 	var todo []int
 	_ = json.Unmarshal([]byte(todoJS), &todo)
 	for _, i := range todo {
@@ -284,7 +284,7 @@ func (g *generation) run(ctx context.Context) (*Result, error) {
 	g.p.ExperimentID, g.p.RunID = g.experimentID, g.runID
 	g.p.Prompts, g.p.Done = len(g.prompts), len(g.prompts)-len(items)
 	g.report(true)
-	runner := &comfy.Runner{Client: g.opts.Client, Log: g.opts.Log,
+	runner := &comfy.Runner{Client: g.opts.Client, Log: g.opts.Log, Again: g.resumed,
 		Group: func(k int) int { return g.plan.Items[items[k]].Combo }}
 	runErr := runner.Run(ctx, prompts, comfy.Events{
 		Started:  func(k int) { g.started(items[k]) },
@@ -320,6 +320,7 @@ type generation struct {
 	// have counts images from before a resume, of prompts that were stopped
 	// or failed halfway: the same seed makes them again, in the same order.
 	have     map[[2]int]int
+	resumed  bool
 	p        Progress
 	last     time.Time
 	ids      map[int][]int64

@@ -55,6 +55,9 @@ type Runner struct {
 	// group failed and none worked, the rest of it is skipped (nil: they
 	// are all one group).
 	Group func(i int) int
+	// Again says that the prompts may have been run before without their
+	// images arriving, so ComfyUI must not leave them out as cached.
+	Again bool
 	Log   *slog.Logger
 }
 
@@ -283,6 +286,9 @@ func (ru *run) fill(window int) error {
 			continue
 		}
 		id := uuid.NewString()
+		if ru.r.Again {
+			w = w.again(id)
+		}
 		sent := false
 		err := ru.retry("queueing a prompt", func() error {
 			// No answer does not mean that ComfyUI did not get it.
