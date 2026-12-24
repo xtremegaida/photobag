@@ -67,6 +67,29 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
+// unavailable reports errors of a server that is out of reach for now
+// (being restarted, or a proxy in front of it having a moment), as opposed
+// to one that answered.
+func unavailable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var pe *PromptError
+	var ce *Error
+	switch {
+	case errors.As(err, &pe):
+		return false
+	case errors.As(err, &ce):
+		switch ce.Status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	return true
+}
+
 func (c *Client) url(path string, q url.Values) string {
 	u := c.endpoint + path
 	if len(q) > 0 {

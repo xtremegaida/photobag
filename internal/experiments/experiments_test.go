@@ -3,10 +3,13 @@ package experiments_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"photobag/internal/bag"
 	"photobag/internal/comfy"
@@ -262,7 +265,100 @@ func TestGenerateCancelled(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 	runs, _ := experiments.ListRuns(context.Background(), b, exp.ID)
-	if runs[0].Status != experiments.RunCancelled || runs[0].Images != 1 {
+	if runs[0].Status != experiments.RunCancelled || runs[0].Images != 1 || runs[0].Done+runs[0].Missing != 5 {
 		t.Errorf("run %+v", runs[0])
+	}
+}
+
+// A run that was stopped, or had failures, is finished with the images it
+// would have made, and without those that were made and thrown away.
+func TestResume(t *testing.T) {
+	b := openBag(t)
+	bg := context.Background()
+	srv := comfytest.New()
+	defer srv.Close()
+	client := comfy.New(srv.URL)
+	wf, _ := experiments.SaveWorkflow(bg, b, 0, experiments.WorkflowChange{Name: ptr("T2I"), JSON: ptr(comfytest.Workflow)})
+	exp, _ := experiments.SaveExperiment(bg, b, 0, experiments.ExperimentChange{Name: ptr("E")})
+	req := experiments.Request{WorkflowID: wf.Workflow.ID, Count: 3, Overrides: []comfy.Override{
+		{Node: "Checkpoint", Input: "ckpt_name", Sweep: &comfy.Sweep{Values: []any{"later.safetensors", "sdxl_base.safetensors"}}}}}
+	opts := func() experiments.GenerateOptions {
+		return experiments.GenerateOptions{Client: client, Rand: rand.New(rand.NewPCG(5, 6))}
+	}
+	// What it makes when nothing goes wrong.
+	models := comfytest.Models
+	defer func() { comfytest.Models = models }()
+	comfytest.Models = append(slices.Clone(models), "later.safetensors")
+	if _, err := experiments.Generate(bg, b, exp.ID, req, opts(), nil); err != nil {
+		t.Fatal(err)
+	}
+	whole := map[string]bool{}
+	gens, _ := experiments.ListGenerations(bg, b, exp.ID, false)
+	for _, g := range gens {
+		whole[fmt.Sprint(g.Combo, g.Repeat, *g.Seed)] = true
+	}
+	if len(whole) != 6 {
+		t.Fatalf("%d images", len(whole))
+	}
+
+	// The first model is missing, and the run is stopped at the second image
+	// of the other: ComfyUI has not said yet that its prompt is done.
+	comfytest.Models = models
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	srv.StepDelay = 5 * time.Millisecond
+	o := opts()
+	images := 0
+	o.OnImage = func() {
+		if images++; images == 2 {
+			cancel()
+		}
+	}
+	if _, err := experiments.Generate(ctx, b, exp.ID, req, o, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	runs, _ := experiments.ListRuns(bg, b, exp.ID)
+	run := runs[0]
+	if run.Missing != 5 || run.Failed != 3 || run.Images != 2 {
+		t.Fatalf("stopped run %+v", run)
+	}
+	gens, _ = experiments.ListGenerations(bg, b, exp.ID, false)
+	var first *experiments.Generation
+	for i := range gens {
+		if gens[i].RunID == run.ID && gens[i].Repeat == 0 {
+			first = &gens[i]
+		}
+	}
+	delete(whole, fmt.Sprint(first.Combo, first.Repeat, *first.Seed))
+	if _, err := experiments.Discard(bg, b, []int64{first.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// With the model there, the rest is made.
+	comfytest.Models = append(slices.Clone(models), "later.safetensors")
+	srv.StepDelay = 0
+	var last experiments.Progress
+	res, err := experiments.Resume(bg, b, run.ID, opts(), func(p experiments.Progress) { last = p })
+	if err != nil || res.Images != 6 || res.Failed != 0 || last.Done != 6 || last.Prompts != 6 {
+		t.Fatalf("%+v %+v %v", res, last, err)
+	}
+	gens, _ = experiments.ListGenerations(bg, b, exp.ID, false)
+	made := 0
+	for _, g := range gens {
+		if g.RunID != run.ID {
+			continue
+		}
+		made++
+		k := fmt.Sprint(g.Combo, g.Repeat, *g.Seed)
+		if !whole[k] {
+			t.Errorf("made %d/%d with seed %d again, or with another seed", g.Combo, g.Repeat, *g.Seed)
+		}
+		delete(whole, k)
+	}
+	if done, _ := experiments.GetRun(bg, b, run.ID); made != 5 || done.Status != experiments.RunDone || done.Missing != 0 || len(done.Failures) != 0 {
+		t.Errorf("made %d, run %+v", made, done)
+	}
+	if _, err := experiments.Resume(bg, b, run.ID, opts(), nil); err == nil {
+		t.Error("a finished run was finished again")
 	}
 }

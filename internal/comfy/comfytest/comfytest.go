@@ -13,6 +13,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,6 +35,10 @@ type Server struct {
 	StepDelay time.Duration
 	// Fail makes nodes of this class fail when run.
 	Fail string
+	// Intercept may answer a request in the server's stead with a status
+	// (0 lets it through). With after set it is asked again once the server
+	// has dealt with the request, to lose the answer.
+	Intercept func(r *http.Request, after bool) int
 
 	mu       sync.Mutex
 	clients  map[string]*client
@@ -95,7 +100,25 @@ func New() *Server {
 	mux.HandleFunc("GET /history/{id}", s.getHistory)
 	mux.HandleFunc("GET /view", s.view)
 	mux.HandleFunc("GET /ws", s.websocket)
-	s.Server = httptest.NewServer(mux)
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Intercept == nil || r.URL.Path == "/ws" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		if status := s.Intercept(r, false); status != 0 {
+			http.Error(w, "intercepted", status)
+			return
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		if status := s.Intercept(r, true); status != 0 {
+			http.Error(w, "the answer was lost", status)
+			return
+		}
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		w.Write(rec.Body.Bytes())
+	}))
 	go s.worker()
 	return s
 }

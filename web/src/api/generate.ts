@@ -10,6 +10,7 @@ import type {
   Generation,
   GenerationDetail,
   GenerationRun,
+  Job,
   MoveResult,
   PlanSummary,
   WorkflowDetail,
@@ -120,6 +121,15 @@ export function usePlan(experimentId: number, req: GenerateRequest, enabled: boo
     queryFn: () => api.post<PlanSummary>(`/api/experiments/${experimentId}/plan`, { request: req }),
     enabled: enabled && experimentId > 0,
     placeholderData: keepPreviousData,
+  });
+}
+
+/** Makes the images a run is missing: those that failed or were not reached. */
+export function useResumeRun(experimentId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: number) => api.post<Job>(`/api/experiments/${experimentId}/runs/${runId}/resume`),
+    onSuccess: () => invalidateTopics(qc, ["experiments"]),
   });
 }
 

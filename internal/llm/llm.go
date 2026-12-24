@@ -47,9 +47,8 @@ type Client struct {
 	cfg  Config
 	http *http.Client
 
-	mu              sync.Mutex
-	maxTokensField  string
-	dropTemperature bool
+	mu     sync.Mutex
+	params params
 }
 
 // New creates a client.
@@ -66,7 +65,7 @@ func New(cfg Config) *Client {
 	if cfg.RetryDelay <= 0 {
 		cfg.RetryDelay = time.Second
 	}
-	return &Client{cfg: cfg, http: &http.Client{Transport: tr}, maxTokensField: "max_tokens"}
+	return &Client{cfg: cfg, http: &http.Client{Transport: tr}, params: params{maxTokensField: "max_tokens"}}
 }
 
 // Model is the configured model name.
@@ -107,6 +106,8 @@ type Error struct {
 	// Fatal errors (bad key, wrong URL or model, no image support) will
 	// fail every request, so callers should stop.
 	Fatal bool
+	// TimedOut means no answer came within the request timeout.
+	TimedOut bool
 }
 
 func (e *Error) Error() string {
@@ -140,7 +141,21 @@ type imageURL struct {
 	URL string `json:"url"`
 }
 
-func (c *Client) body(msgs []Message) map[string]any {
+// params are what adjust may change about the requests. Each request keeps
+// what it was sent with: another one running beside it may have changed
+// them by the time it is refused.
+type params struct {
+	maxTokensField  string // the name of the length limit
+	dropTemperature bool
+}
+
+func (c *Client) currentParams() params {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.params
+}
+
+func (c *Client) body(msgs []Message, p params) map[string]any {
 	body := map[string]any{}
 	for k, v := range c.cfg.Extra {
 		body[k] = v
@@ -166,13 +181,11 @@ func (c *Client) body(msgs []Message) map[string]any {
 		body["model"] = c.cfg.Model
 	}
 	body["stream"] = false
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.cfg.MaxTokens > 0 {
 		delete(body, "max_tokens")
-		body[c.maxTokensField] = c.cfg.MaxTokens
+		body[p.maxTokensField] = c.cfg.MaxTokens
 	}
-	if c.cfg.Temperature != nil && !c.dropTemperature {
+	if c.cfg.Temperature != nil && !p.dropTemperature {
 		body["temperature"] = *c.cfg.Temperature
 	}
 	return body
@@ -184,7 +197,8 @@ func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 	start := time.Now()
 	adjusted := 0
 	for attempt := 0; ; attempt++ {
-		data, err := json.Marshal(c.body(msgs))
+		sent := c.currentParams()
+		data, err := json.Marshal(c.body(msgs, sent))
 		if err != nil {
 			return nil, err
 		}
@@ -207,13 +221,14 @@ func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 			}
 		} else {
 			apiErr = statusError(status, raw)
-			if status == http.StatusBadRequest && adjusted < 2 && c.adjust(apiErr.Message) {
+			if status == http.StatusBadRequest && adjusted < 2 && c.adjust(apiErr.Message, sent) {
 				adjusted++
 				attempt--
 				continue
 			}
 		}
-		if apiErr.Fatal || !retryable(apiErr.Status) || attempt >= c.cfg.Retries {
+		// After a timeout, asking again would repeat the same slow work.
+		if apiErr.Fatal || apiErr.TimedOut || !retryable(apiErr.Status) || attempt >= c.cfg.Retries {
 			return nil, apiErr
 		}
 		wait := c.cfg.RetryDelay * time.Duration(1<<(2*attempt)) // 1s, 4s, 16s
@@ -231,19 +246,20 @@ func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 
 // adjust reacts to servers rejecting a parameter (newer OpenAI models want
 // max_completion_tokens and only the default temperature). It reports
-// whether the request should be sent again.
-func (c *Client) adjust(msg string) bool {
+// whether the request, which was sent with these params, should be sent
+// again with the changed ones.
+func (c *Client) adjust(msg string, sent params) bool {
 	m := strings.ToLower(msg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if strings.Contains(m, "max_tokens") && c.maxTokensField == "max_tokens" &&
+	if strings.Contains(m, "max_tokens") && sent.maxTokensField == "max_tokens" &&
 		(strings.Contains(m, "max_completion_tokens") || strings.Contains(m, "unsupported") || strings.Contains(m, "not supported")) {
-		c.maxTokensField = "max_completion_tokens"
+		c.params.maxTokensField = "max_completion_tokens"
 		return true
 	}
-	if strings.Contains(m, "temperature") && !c.dropTemperature && c.cfg.Temperature != nil &&
+	if strings.Contains(m, "temperature") && !sent.dropTemperature && c.cfg.Temperature != nil &&
 		(strings.Contains(m, "unsupported") || strings.Contains(m, "not support") || strings.Contains(m, "default")) {
-		c.dropTemperature = true
+		c.params.dropTemperature = true
 		return true
 	}
 	return false
@@ -290,9 +306,7 @@ func (c *Client) do(ctx context.Context, method, path string, data []byte) (int,
 			return 0, nil, nil, ctx.Err()
 		}
 		if errors.Is(actx.Err(), context.DeadlineExceeded) {
-			// Retrying would repeat the same slow work; fail this request.
-			return 0, nil, nil, &Error{Status: http.StatusGatewayTimeout,
-				Message: fmt.Sprintf("no answer within %s (raise the request timeout)", c.cfg.Timeout)}
+			return 0, nil, nil, c.timedOut()
 		}
 		return 0, nil, nil, &Error{Message: fmt.Sprintf("cannot reach %s: %v", c.cfg.Endpoint, unwrapURLError(err))}
 	}
@@ -302,9 +316,17 @@ func (c *Client) do(ctx context.Context, method, path string, data []byte) (int,
 		if ctx.Err() != nil {
 			return 0, nil, nil, ctx.Err()
 		}
+		if errors.Is(actx.Err(), context.DeadlineExceeded) {
+			return 0, nil, nil, c.timedOut()
+		}
 		return 0, nil, nil, &Error{Message: "reading the reply: " + err.Error()}
 	}
 	return res.StatusCode, raw, res.Header, nil
+}
+
+func (c *Client) timedOut() *Error {
+	return &Error{Status: http.StatusGatewayTimeout, TimedOut: true,
+		Message: fmt.Sprintf("no answer within %s (raise the request timeout)", c.cfg.Timeout)}
 }
 
 func unwrapURLError(err error) error {

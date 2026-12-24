@@ -46,6 +46,7 @@ func (s *Server) generateRoutes(mux *http.ServeMux) {
 	s.handle(mux, "GET /api/experiments/{id}/runs", s.listGenerationRuns)
 	s.handle(mux, "POST /api/experiments/{id}/plan", s.planGeneration)
 	s.handle(mux, "POST /api/experiments/{id}/generate", s.startGeneration)
+	s.handle(mux, "POST /api/experiments/{id}/runs/{run}/resume", s.resumeGeneration)
 
 	s.handle(mux, "GET /api/generations/{id}", s.getGeneration)
 	s.handle(mux, "GET /api/generations/{id}/preview", s.generationPreview)
@@ -471,12 +472,59 @@ func (s *Server) startGeneration(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	title := fmt.Sprintf("Generate %d image%s in %s", sum.Prompts, map[bool]string{true: "", false: "s"}[sum.Prompts == 1], e.Name)
+	job := s.generateJob(id, title, client, func(ctx context.Context, opts experiments.GenerateOptions, progress func(experiments.Progress)) (*experiments.Result, error) {
+		return experiments.Generate(ctx, s.b, id, req.Request, opts, progress)
+	})
+	return ok(w, job)
+}
+
+// resumeGeneration makes the images an earlier run is missing.
+func (s *Server) resumeGeneration(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	runID, err := pathID(r, "run")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	e, err := experiments.GetExperiment(ctx, s.b, id)
+	if err != nil {
+		return err
+	}
+	run, err := experiments.GetRun(ctx, s.b, runID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case run.ExperimentID != id:
+		return experiments.ErrNotFound
+	case s.runningGeneration(id) != nil:
+		return apiErr(http.StatusConflict, "this experiment is already generating: wait for it, or stop it")
+	case run.Missing == 0:
+		return apiErr(http.StatusBadRequest, "this run has nothing left to make")
+	}
+	client, err := s.comfyClient(ctx, "")
+	if err != nil {
+		return err
+	}
+	title := fmt.Sprintf("Finish %d image%s in %s", run.Missing, map[bool]string{true: "", false: "s"}[run.Missing == 1], e.Name)
+	job := s.generateJob(id, title, client, func(ctx context.Context, opts experiments.GenerateOptions, progress func(experiments.Progress)) (*experiments.Result, error) {
+		return experiments.Resume(ctx, s.b, runID, opts, progress)
+	})
+	return ok(w, job)
+}
+
+// generateJob queues a generation in an experiment, which has one at a time.
+func (s *Server) generateJob(id int64, title string, client *comfy.Client,
+	generate func(context.Context, experiments.GenerateOptions, func(experiments.Progress)) (*experiments.Result, error)) jobs.Job {
 	idc := make(chan string, 1)
 	job := s.jobs.SubmitTo(generateLane, "generate", title, func(ctx context.Context, report func(any, string)) (any, error) {
 		jobID := <-idc
 		defer s.previews.drop(jobID)
 		var lastEmit time.Time
-		res, err := experiments.Generate(ctx, s.b, id, req.Request, experiments.GenerateOptions{
+		res, err := generate(ctx, experiments.GenerateOptions{
 			Client: client,
 			JobID:  jobID,
 			Log:    s.log,
@@ -502,7 +550,7 @@ func (s *Server) startGeneration(w http.ResponseWriter, r *http.Request) error {
 	s.genJobs[id] = job.ID
 	s.genMu.Unlock()
 	s.events.Changed("experiments")
-	return ok(w, job)
+	return job
 }
 
 // samplerPreviews keeps the latest sampler preview of each generation job.

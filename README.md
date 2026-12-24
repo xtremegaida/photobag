@@ -403,6 +403,11 @@ receives the images over ComfyUI's websocket.
   queued, so ComfyUI never waits. You see live progress, and sampler
   previews when ComfyUI sends them. Stopping it removes PhotoBag's waiting
   prompts from ComfyUI's queue and interrupts the running one.
+  - When ComfyUI does not answer for a moment, the request is tried again.
+  - Settings that keep failing, such as a model it does not have, are
+    skipped after three attempts, and the rest of a sweep goes on.
+  - **Finish** on a run makes what is missing: images that failed or were
+    not reached. They get the seeds they would have had.
 
 ### Export and backup
 

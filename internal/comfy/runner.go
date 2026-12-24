@@ -48,7 +48,14 @@ type Runner struct {
 	// Poll is how long without news before the queue is checked (default
 	// 15 s): it catches prompts whose messages were lost.
 	Poll time.Duration
-	Log  *slog.Logger
+	// RetryWait is the pause before a request that got no answer is sent
+	// again (default 500 ms); it doubles each time, five times.
+	RetryWait time.Duration
+	// Group tells which prompts differ only in their seed. Once three of a
+	// group failed and none worked, the rest of it is skipped (nil: they
+	// are all one group).
+	Group func(i int) int
+	Log   *slog.Logger
 }
 
 // Run failures.
@@ -82,12 +89,58 @@ type run struct {
 	current     *promptState
 	currentNode string
 	successes   int
-	failures    int // in a row
+	failed      int // prompts that failed or were skipped
+	streak      int // failures in a row, of prompts that ComfyUI accepted
+	groups      map[int]*groupState
+}
+
+// groupState counts the outcomes of prompts that differ only in their seed.
+type groupState struct {
+	worked int
+	failed int
+	last   error
+}
+
+// hopeless reports whether the group's other prompts are not worth trying.
+func (g *groupState) hopeless() bool { return g.worked == 0 && g.failed >= 3 }
+
+func (ru *run) group(i int) *groupState {
+	k := 0
+	if ru.r.Group != nil {
+		k = ru.r.Group(i)
+	}
+	g := ru.groups[k]
+	if g == nil {
+		g = &groupState{}
+		ru.groups[k] = g
+	}
+	return g
+}
+
+// retry calls f until ComfyUI answers, for about 15 seconds.
+func (ru *run) retry(what string, f func() error) error {
+	wait := ru.r.RetryWait
+	if wait <= 0 {
+		wait = 500 * time.Millisecond
+	}
+	for attempt := 1; ; attempt++ {
+		err := f()
+		if err == nil || ru.ctx.Err() != nil || !unavailable(err) || attempt > 5 {
+			return err
+		}
+		ru.r.logger().Warn("ComfyUI is not answering; trying again", "request", what, "attempt", attempt, "err", err)
+		select {
+		case <-time.After(wait):
+		case <-ru.ctx.Done():
+			return ru.ctx.Err()
+		}
+		wait *= 2
+	}
 }
 
 // Run queues the prompts and waits for their images. It returns when all
-// are done, or with an error when ComfyUI cannot be reached or the first
-// prompts all fail. Cancelling ctx removes the waiting prompts from
+// are done, or with an error when ComfyUI cannot be reached or prompts keep
+// failing. Cancelling ctx removes the waiting prompts from
 // ComfyUI's queue and interrupts the running one.
 func (r *Runner) Run(ctx context.Context, prompts []*Workflow, ev Events) error {
 	if len(prompts) == 0 {
@@ -101,7 +154,8 @@ func (r *Runner) Run(ctx context.Context, prompts []*Workflow, ev Events) error 
 	if poll <= 0 {
 		poll = 15 * time.Second
 	}
-	ru := &run{r: r, ctx: ctx, prompts: prompts, ev: ev, clientID: uuid.NewString(), active: map[string]*promptState{}}
+	ru := &run{r: r, ctx: ctx, prompts: prompts, ev: ev, clientID: uuid.NewString(),
+		active: map[string]*promptState{}, groups: map[int]*groupState{}}
 	ws, err := r.Client.dial(ctx, ru.clientID)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -159,6 +213,9 @@ func (r *Runner) Run(ctx context.Context, prompts []*Workflow, ev Events) error 
 			return err
 		}
 	}
+	if ru.successes == 0 && ru.failed >= 3 {
+		return fmt.Errorf("none of the %d prompts worked; the last: %w", ru.failed, ru.group(len(prompts)-1).last)
+	}
 	return nil
 }
 
@@ -210,6 +267,13 @@ func (ru *run) fill(window int) error {
 	for len(ru.active) < window && ru.next < len(ru.prompts) {
 		i := ru.next
 		ru.next++
+		if g := ru.group(i); g.hopeless() {
+			ru.failed++
+			if ru.ev.Finished != nil {
+				ru.ev.Finished(i, 0, fmt.Errorf("skipped, as others with these settings failed: %w", g.last))
+			}
+			continue
+		}
 		w := ru.prompts[i]
 		kind, outs := w.Outputs()
 		if kind == "" {
@@ -219,9 +283,18 @@ func (ru *run) fill(window int) error {
 			continue
 		}
 		id := uuid.NewString()
-		err := ru.r.Client.Submit(ru.ctx, w, ru.clientID, id)
+		sent := false
+		err := ru.retry("queueing a prompt", func() error {
+			// No answer does not mean that ComfyUI did not get it.
+			if sent && ru.known(id) {
+				return nil
+			}
+			sent = true
+			return ru.r.Client.Submit(ru.ctx, w, ru.clientID, id)
+		})
 		var pe *PromptError
-		if errors.As(err, &pe) {
+		var ce *Error
+		if errors.As(err, &pe) || errors.As(err, &ce) && !unavailable(err) {
 			if err := ru.fail(i, 0, err); err != nil {
 				return err
 			}
@@ -235,17 +308,52 @@ func (ru *run) fill(window int) error {
 	return nil
 }
 
-// fail reports a failed prompt and ends the run when failures pile up
-// (the first three, or ten in a row later).
+// known reports whether ComfyUI has a prompt, waiting, running or done.
+func (ru *run) known(id string) bool {
+	if q, err := ru.r.Client.Queue(ru.ctx); err != nil || slices.Contains(q.Running, id) || slices.Contains(q.Pending, id) {
+		return err == nil
+	}
+	h, err := ru.r.Client.History(ru.ctx, id)
+	return err == nil && h != nil
+}
+
+// fail reports a failed prompt. It ends the run when ten that ComfyUI
+// accepted failed in a row, or nothing worked and all that is left has
+// settings that failed three times. Prompts that ComfyUI refuses, for a
+// model it does not have for example, cost nothing, so they do not keep a
+// sweep from its other values.
 func (ru *run) fail(i int, millis int64, err error) error {
 	if ru.ev.Finished != nil {
 		ru.ev.Finished(i, millis, err)
 	}
-	ru.failures++
-	if (ru.successes == 0 && ru.failures >= 3) || ru.failures >= 10 {
-		return fmt.Errorf("stopped after %d failed prompts in a row; the last: %w", ru.failures, err)
+	ru.failed++
+	g := ru.group(i)
+	g.failed++
+	g.last = err
+	var pe *PromptError
+	if !errors.As(err, &pe) && !errors.Is(err, ErrNoOutput) {
+		ru.streak++
+	}
+	if ru.streak >= 10 || ru.successes == 0 && g.hopeless() && !ru.hope() {
+		return fmt.Errorf("stopped after %d failed prompts in a row; the last: %w", max(ru.streak, g.failed), err)
 	}
 	return nil
+}
+
+// hope reports whether a prompt that is running, waiting or still to be
+// queued might work.
+func (ru *run) hope() bool {
+	for _, st := range ru.active {
+		if !ru.group(st.i).hopeless() {
+			return true
+		}
+	}
+	for i := ru.next; i < len(ru.prompts); i++ {
+		if !ru.group(i).hopeless() {
+			return true
+		}
+	}
+	return false
 }
 
 func (ru *run) finish(st *promptState, err error) error {
@@ -268,7 +376,8 @@ func (ru *run) finish(st *promptState, err error) error {
 		return ru.fail(st.i, millis, err)
 	}
 	ru.successes++
-	ru.failures = 0
+	ru.streak = 0
+	ru.group(st.i).worked++
 	if ru.ev.Finished != nil {
 		ru.ev.Finished(st.i, millis, nil)
 	}
@@ -391,12 +500,20 @@ func (ru *run) image(st *promptState, out Output) error {
 	return nil
 }
 
-// download fetches images a Save Image node wrote.
+// download fetches images a Save Image node wrote. One that cannot be had
+// fails its prompt, which is then no longer active.
 func (ru *run) download(st *promptState, node string, files []FileRef) error {
 	for _, f := range files {
-		data, err := ru.r.Client.View(ru.ctx, f)
+		var data []byte
+		err := ru.retry("downloading an image", func() (err error) {
+			data, err = ru.r.Client.View(ru.ctx, f)
+			return err
+		})
+		if ru.ctx.Err() != nil {
+			return ru.ctx.Err()
+		}
 		if err != nil {
-			return fmt.Errorf("downloading %s from ComfyUI: %w", f.Filename, err)
+			return ru.finish(st, fmt.Errorf("downloading %s from ComfyUI: %w", f.Filename, err))
 		}
 		format := strings.TrimPrefix(strings.ToLower(path.Ext(f.Filename)), ".")
 		if format == "jpg" {
@@ -412,7 +529,11 @@ func (ru *run) download(st *promptState, node string, files []FileRef) error {
 // poll checks on prompts that went quiet: finished ones whose messages
 // were lost are read from ComfyUI's history.
 func (ru *run) poll() error {
-	q, err := ru.r.Client.Queue(ru.ctx)
+	var q *QueueState
+	err := ru.retry("reading the queue", func() (err error) {
+		q, err = ru.r.Client.Queue(ru.ctx)
+		return err
+	})
 	if err != nil {
 		if ru.ctx.Err() != nil {
 			return ru.ctx.Err()
@@ -424,7 +545,11 @@ func (ru *run) poll() error {
 			st.missing = 0
 			continue
 		}
-		h, err := ru.r.Client.History(ru.ctx, st.id)
+		var h *HistoryEntry
+		err := ru.retry("reading the history", func() (err error) {
+			h, err = ru.r.Client.History(ru.ctx, st.id)
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("checking ComfyUI's history: %w", err)
 		}
@@ -447,6 +572,12 @@ func (ru *run) poll() error {
 				if err := ru.download(st, n, h.Files[n]); err != nil {
 					return err
 				}
+				if ru.active[st.id] == nil {
+					break
+				}
+			}
+			if ru.active[st.id] == nil {
+				continue // it failed for want of an image
 			}
 		}
 		err = nil

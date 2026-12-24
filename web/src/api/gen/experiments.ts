@@ -132,6 +132,11 @@ export interface Run {
   status: string;
   error?: string;
   failures: Failure[];
+  /**
+   * Missing counts the prompts that failed or were not reached, which
+   * Resume can still make (0 for runs from before that was recorded).
+   */
+  missing: number /* int */;
   jobId?: string;
   createdAt: number /* int64 */;
   finishedAt?: number /* int64 */;

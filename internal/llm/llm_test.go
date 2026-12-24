@@ -3,10 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,6 +77,65 @@ func TestChatRequestAndFallbacks(t *testing.T) {
 	}
 	if r.Text != "A cat." || r.Model != "m1" || r.PromptTokens != 10 || calls.Load() != 4 {
 		t.Errorf("reply %+v after %d calls", r, calls.Load())
+	}
+}
+
+// Requests that run side by side are all refused for the same parameter;
+// each must be sent again, not only the first.
+func TestParallelRequestsAdjustTogether(t *testing.T) {
+	const n = 4
+	var refused sync.WaitGroup
+	refused.Add(n)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		if body["max_tokens"] != nil {
+			refused.Done()
+			refused.Wait() // all are under way before any hears of it
+			w.WriteHeader(400)
+			w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}}`))
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+	c := New(Config{Endpoint: srv.URL, Model: "m", MaxTokens: 100})
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			if _, err := c.Chat(context.Background(), []Message{{Role: "user", Text: "hi"}}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// A request that took too long is not sent again: it would take as long.
+func TestTimeoutIsNotRetried(t *testing.T) {
+	for _, slowBody := range []bool{false, true} {
+		var calls atomic.Int32
+		stop := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			io.Copy(io.Discard, r.Body)
+			if slowBody {
+				w.Write([]byte(`{"choices":`))
+				w.(http.Flusher).Flush()
+			}
+			select {
+			case <-stop:
+			case <-r.Context().Done():
+			}
+		}))
+		c := New(Config{Endpoint: srv.URL, Model: "m", Timeout: 50 * time.Millisecond, Retries: 3, RetryDelay: time.Millisecond})
+		_, err := c.Chat(context.Background(), []Message{{Role: "user", Text: "hi"}})
+		close(stop)
+		srv.Close()
+		var e *Error
+		if !errors.As(err, &e) || !e.TimedOut || !IsServiceError(err) || calls.Load() != 1 {
+			t.Errorf("slow body %v: %v after %d requests", slowBody, err, calls.Load())
+		}
 	}
 }
 

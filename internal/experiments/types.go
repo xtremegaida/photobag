@@ -98,9 +98,12 @@ type Run struct {
 	Status       string      `json:"status"`
 	Error        string      `json:"error,omitempty"`
 	Failures     []Failure   `json:"failures"`
-	JobID        string      `json:"jobId,omitempty"`
-	CreatedAt    int64       `json:"createdAt"`
-	FinishedAt   int64       `json:"finishedAt,omitempty"`
+	// Missing counts the prompts that failed or were not reached, which
+	// Resume can still make (0 for runs from before that was recorded).
+	Missing    int    `json:"missing"`
+	JobID      string `json:"jobId,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
 }
 
 // Failure is a prompt that made no image.

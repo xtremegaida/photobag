@@ -242,3 +242,73 @@ func TestGenerateAPI(t *testing.T) {
 		t.Errorf("deleted experiment: %d", st)
 	}
 }
+
+// A run that stopped early can be finished.
+func TestResumeAPI(t *testing.T) {
+	dir := t.TempDir()
+	b, err := bag.Open(filepath.Join(dir, "g.photobag"), bag.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	fake := comfytest.New()
+	defer fake.Close()
+
+	srv := New(b, Config{Addr: "127.0.0.1:0", NoToken: true, KeyStore: filepath.Join(dir, "credentials.json"), TaggerDir: filepath.Join(dir, "tagger")})
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx) }()
+	defer func() {
+		cancel()
+		<-served
+	}()
+	jar, _ := cookiejar.New(nil)
+	c := &client{t: t, base: strings.TrimSuffix(srv.URL(), "/"), http: &http.Client{Jar: jar}}
+
+	c.do("PUT", "/api/comfy/settings", map[string]string{"endpoint": fake.URL}, nil)
+	var wf struct {
+		Workflow struct {
+			ID int64 `json:"id"`
+		} `json:"workflow"`
+	}
+	c.do("POST", "/api/workflows", map[string]string{"name": "T2I", "json": comfytest.Workflow}, &wf)
+	var exp struct {
+		ID int64 `json:"id"`
+	}
+	c.do("POST", "/api/experiments", map[string]string{"name": "Steps"}, &exp)
+	var job jobs.Job
+	c.do("POST", "/api/experiments/"+itoa(exp.ID)+"/generate", map[string]any{"request": map[string]any{"workflowId": wf.Workflow.ID, "count": 3}}, &job)
+	if job = c.waitJob(job.ID); job.Status != jobs.Done {
+		t.Fatalf("job %+v", job)
+	}
+	resume := func(exp, run int64) int {
+		return c.do("POST", "/api/experiments/"+itoa(exp)+"/runs/"+itoa(run)+"/resume", nil, &job)
+	}
+	if st := resume(exp.ID, 1); st != http.StatusBadRequest {
+		t.Errorf("finishing a whole run: %d", st)
+	}
+	// Stopped before it got to anything, as after a crash.
+	if _, err := b.W.Exec("UPDATE generation_runs SET status = 'cancelled', todo = '[0]', done = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.W.Exec("DELETE FROM generations WHERE repeat = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if st := resume(exp.ID+1, 1); st != http.StatusNotFound {
+		t.Errorf("finishing a run of another experiment: %d", st)
+	}
+	if st := resume(exp.ID, 1); st != http.StatusOK {
+		t.Fatalf("finishing a run: %d", st)
+	}
+	if job = c.waitJob(job.ID); job.Status != jobs.Done || job.Title != "Finish 1 image in Steps" {
+		t.Fatalf("job %+v", job)
+	}
+	var gens []struct{}
+	c.do("GET", "/api/experiments/"+itoa(exp.ID)+"/generations", nil, &gens)
+	if len(gens) != 3 {
+		t.Fatalf("%d generations after finishing", len(gens))
+	}
+}

@@ -19,7 +19,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, errorMessage } from "../api/client";
-import { gk, useExperiment, useGenerationRuns, useGenerations, useWorkflows, useDiscardGenerations } from "../api/generate";
+import { gk, useExperiment, useGenerationRuns, useGenerations, useResumeRun, useWorkflows, useDiscardGenerations } from "../api/generate";
 import { invalidateTopics } from "../api/hooks";
 import type { ExperimentView, GenerateRequest, GenerationDetail, Job } from "../api/types";
 import { Confirm } from "../components/Confirm";
@@ -98,6 +98,7 @@ export function ExperimentPage() {
   const [deleting, setDeleting] = useState(false);
   const [startedJob, setStartedJob] = useState<Job>();
   const discard = useDiscardGenerations();
+  const resume = useResumeRun(id);
   const wide = useMediaQuery("(min-width: 62em)");
 
   // The form's settings: loaded from the experiment, saved back as they change.
@@ -220,6 +221,15 @@ export function ExperimentPage() {
       onSelected={setSelected}
       onOpen={(g) => setOpen(g)}
       onUse={loadRequest}
+      onFinish={
+        resume.isPending || exp.job || runs?.some((r) => r.status === "running")
+          ? undefined
+          : (r) =>
+              resume.mutate(r.id, {
+                onSuccess: setStartedJob,
+                onError: (e) => notifications.show({ color: "red", title: "Could not start", message: errorMessage(e) }),
+              })
+      }
       selectionBar={bulk || undefined}
     />
   );

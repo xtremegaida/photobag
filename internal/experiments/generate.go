@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,23 +128,24 @@ func Generate(ctx context.Context, b *bag.Bag, experimentID int64, req Request, 
 	if err != nil {
 		return nil, err
 	}
-	plan, err := comfy.Expand(r.workflow, req.Overrides, req.Count, req.Seed, opts.Rand)
-	if err != nil {
-		return nil, invalid{err}
+	key := rand.Uint64()
+	if opts.Rand != nil {
+		key = opts.Rand.Uint64()
 	}
-	prompts := make([]*comfy.Workflow, len(plan.Items))
-	for i, it := range plan.Items {
-		if prompts[i], err = r.workflow.Apply(it.Applied); err != nil {
-			return nil, invalid{err}
-		}
+	g, err := prepare(b, r, req, key, opts, progress)
+	if err != nil {
+		return nil, err
 	}
 
 	// Record the run and remember the settings for next time.
 	pinned := req
 	pinned.VersionID = r.versionID
 	reqJS, _ := json.Marshal(pinned)
-	dimsJS, _ := json.Marshal(plan.Dims)
-	var runID int64
+	dimsJS, _ := json.Marshal(g.plan.Dims)
+	g.experimentID = experimentID
+	for i := range g.prompts {
+		g.todo[i] = true
+	}
 	now := bag.NowMillis()
 	err = b.Tx(ctx, func(tx *sql.Tx) error {
 		var wid any
@@ -149,29 +153,145 @@ func Generate(ctx context.Context, b *bag.Bag, experimentID int64, req Request, 
 			wid = r.workflowID
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO generation_runs(experiment_id, version_id, workflow_id, workflow_name,
-			request, prompts, dims, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			experimentID, r.versionID, wid, r.name, string(reqJS), len(prompts), string(dimsJS), opts.JobID, now)
+			request, prompts, dims, job_id, created_at, seed_key, todo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			experimentID, r.versionID, wid, r.name, string(reqJS), len(g.prompts), string(dimsJS), opts.JobID, now,
+			strconv.FormatUint(key, 16), g.todoJSON())
 		if err != nil {
 			return err
 		}
-		runID, _ = res.LastInsertId()
+		g.runID, _ = res.LastInsertId()
 		return saveRequest(ctx, tx, experimentID, req)
 	})
 	if err != nil {
 		return nil, err
 	}
+	return g.run(ctx)
+}
 
-	g := &generation{b: b, r: r, plan: plan, prompts: prompts, runID: runID, experimentID: experimentID,
-		opts: opts, progress: progress, ids: map[int][]int64{}, storeErr: map[int]error{}, failures: []Failure{}}
-	g.p = Progress{ExperimentID: experimentID, RunID: runID, Prompts: len(prompts)}
+// Resume makes the images of an earlier run that are missing: of prompts
+// that failed, and those it did not get to. They join the run's others, and
+// have the seeds they would have had.
+func Resume(ctx context.Context, b *bag.Bag, runID int64, opts GenerateOptions, progress func(Progress)) (*Result, error) {
+	if opts.Client == nil {
+		return nil, invalidf("no ComfyUI address is set")
+	}
+	run, err := GetRun(ctx, b, runID)
+	if err != nil {
+		return nil, err
+	}
+	var seedKey, todoJS string
+	if err := b.R.QueryRowContext(ctx, "SELECT seed_key, todo FROM generation_runs WHERE id = ?", runID).Scan(&seedKey, &todoJS); err != nil {
+		return nil, err
+	}
+	key, err := strconv.ParseUint(seedKey, 16, 64)
+	switch {
+	case run.Status == RunRunning:
+		return nil, fmt.Errorf("%w: the run is still going", ErrConflict)
+	case run.Missing == 0 || err != nil:
+		return nil, invalidf("this run has nothing left to make")
+	}
+	r := &resolved{versionID: run.VersionID, workflowID: run.WorkflowID, name: run.WorkflowName}
+	if r.workflow, err = loadVersion(ctx, b, run.VersionID); err != nil {
+		return nil, err
+	}
+	g, err := prepare(b, r, run.Request, key, opts, progress)
+	if err != nil {
+		return nil, err
+	}
+	if len(g.prompts) != run.Prompts {
+		return nil, invalidf("this run was planned differently: start a new one with its settings")
+	}
+	g.runID, g.experimentID = run.ID, run.ExperimentID
+	var todo []int
+	_ = json.Unmarshal([]byte(todoJS), &todo)
+	for _, i := range todo {
+		if i >= 0 && i < len(g.prompts) {
+			g.todo[i] = true
+		}
+	}
+	failed := map[[2]int]bool{}
+	for _, f := range run.Failures {
+		failed[[2]int{f.Combo, f.Repeat}] = true
+	}
+	for i, it := range g.plan.Items {
+		if failed[[2]int{it.Combo, it.Repeat}] {
+			g.todo[i] = true
+		}
+	}
+	g.p.Images = run.Images
+	if g.have, err = stored(ctx, b, runID); err != nil {
+		return nil, err
+	}
+	res, err := b.W.ExecContext(ctx, `UPDATE generation_runs SET status = ?, error = '', finished_at = NULL, job_id = ?,
+		done = ?, failed = 0, failures = '[]', todo = ? WHERE id = ? AND status != ?`,
+		RunRunning, opts.JobID, len(g.prompts)-len(g.todo), g.todoJSON(), runID, RunRunning)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, fmt.Errorf("%w: the run is still going", ErrConflict)
+	}
+	return g.run(ctx)
+}
+
+// stored counts the images each prompt of a run already has, by combination
+// and repeat.
+func stored(ctx context.Context, b *bag.Bag, runID int64) (map[[2]int]int, error) {
+	rows, err := b.R.QueryContext(ctx, "SELECT combo, repeat, COUNT(*) FROM generations WHERE run_id = ? GROUP BY combo, repeat", runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	have := map[[2]int]int{}
+	for rows.Next() {
+		var at [2]int
+		var n int
+		if err := rows.Scan(&at[0], &at[1], &n); err != nil {
+			return nil, err
+		}
+		have[at] = n
+	}
+	return have, rows.Err()
+}
+
+// seedStream goes with a run's seed key.
+const seedStream = 0x70686f746f626167
+
+// prepare expands a request into its prompts. The key decides the random
+// seeds.
+func prepare(b *bag.Bag, r *resolved, req Request, key uint64, opts GenerateOptions, progress func(Progress)) (*generation, error) {
+	plan, err := comfy.Expand(r.workflow, req.Overrides, req.Count, req.Seed, rand.New(rand.NewPCG(key, seedStream)))
+	if err != nil {
+		return nil, invalid{err}
+	}
+	g := &generation{b: b, r: r, plan: plan, prompts: make([]*comfy.Workflow, len(plan.Items)), opts: opts, progress: progress,
+		todo: map[int]bool{}, ids: map[int][]int64{}, storeErr: map[int]error{}, failures: []Failure{}}
+	for i, it := range plan.Items {
+		if g.prompts[i], err = r.workflow.Apply(it.Applied); err != nil {
+			return nil, invalid{err}
+		}
+	}
+	return g, nil
+}
+
+// run makes the images of the prompts in g.todo.
+func (g *generation) run(ctx context.Context) (*Result, error) {
+	items := slices.Sorted(maps.Keys(g.todo))
+	prompts := make([]*comfy.Workflow, len(items))
+	for k, i := range items {
+		prompts[k] = g.prompts[i]
+	}
+	g.p.ExperimentID, g.p.RunID = g.experimentID, g.runID
+	g.p.Prompts, g.p.Done = len(g.prompts), len(g.prompts)-len(items)
 	g.report(true)
-	runner := &comfy.Runner{Client: opts.Client, Log: opts.Log}
+	runner := &comfy.Runner{Client: g.opts.Client, Log: g.opts.Log,
+		Group: func(k int) int { return g.plan.Items[items[k]].Combo }}
 	runErr := runner.Run(ctx, prompts, comfy.Events{
-		Started:  g.started,
-		Progress: g.stepped,
-		Preview:  g.preview,
-		Image:    g.image,
-		Finished: g.finished,
+		Started:  func(k int) { g.started(items[k]) },
+		Progress: func(k int, node string, v, m int) { g.stepped(items[k], node, v, m) },
+		Preview:  func(k int, data []byte, format string) { g.preview(items[k], data, format) },
+		Image:    func(k int, out comfy.Output) error { return g.image(items[k], out) },
+		Finished: func(k int, millis int64, err error) { g.finished(items[k], millis, err) },
 	})
 
 	status, msg := RunDone, ""
@@ -182,7 +302,7 @@ func Generate(ctx context.Context, b *bag.Bag, experimentID int64, req Request, 
 		status, msg = RunFailed, runErr.Error()
 	}
 	g.saveRun(status, msg)
-	res := &Result{ExperimentID: experimentID, RunID: runID, Prompts: len(prompts), Images: g.p.Images, Failed: g.p.Failed}
+	res := &Result{ExperimentID: g.experimentID, RunID: g.runID, Prompts: len(g.prompts), Images: g.p.Images, Failed: g.p.Failed}
 	return res, runErr
 }
 
@@ -196,11 +316,20 @@ type generation struct {
 	opts         GenerateOptions
 	progress     func(Progress)
 
+	todo map[int]bool // prompts without an outcome
+	// have counts images from before a resume, of prompts that were stopped
+	// or failed halfway: the same seed makes them again, in the same order.
+	have     map[[2]int]int
 	p        Progress
 	last     time.Time
 	ids      map[int][]int64
 	storeErr map[int]error
 	failures []Failure
+}
+
+func (g *generation) todoJSON() string {
+	js, _ := json.Marshal(append([]int{}, slices.Sorted(maps.Keys(g.todo))...))
+	return string(js)
 }
 
 func (g *generation) report(force bool) {
@@ -257,6 +386,9 @@ func (g *generation) preview(i int, data []byte, format string) {
 }
 
 func (g *generation) image(i int, out comfy.Output) error {
+	if it := g.plan.Items[i]; out.Index < g.have[[2]int{it.Combo, it.Repeat}] {
+		return nil
+	}
 	id, err := g.store(i, out)
 	var de decodeError
 	if errors.As(err, &de) {
@@ -340,6 +472,7 @@ func (g *generation) finished(i int, millis int64, err error) {
 		err = g.storeErr[i]
 	}
 	g.p.Done++
+	delete(g.todo, i)
 	ctx := context.Background()
 	if err != nil {
 		g.p.Failed++
@@ -354,8 +487,8 @@ func (g *generation) finished(i int, millis int64, err error) {
 		}
 	}
 	fj, _ := json.Marshal(g.failures)
-	if _, err := g.b.W.ExecContext(ctx, "UPDATE generation_runs SET done = ?, failed = ?, failures = ? WHERE id = ?",
-		g.p.Done, g.p.Failed, string(fj), g.runID); err != nil {
+	if _, err := g.b.W.ExecContext(ctx, "UPDATE generation_runs SET done = ?, failed = ?, failures = ?, todo = ? WHERE id = ?",
+		g.p.Done, g.p.Failed, string(fj), g.todoJSON(), g.runID); err != nil {
 		g.logger().Warn("recording generation progress", "err", err)
 	}
 	g.report(true)
@@ -378,9 +511,26 @@ func (g *generation) logger() *slog.Logger {
 
 // ListRuns returns an experiment's runs, newest first.
 func ListRuns(ctx context.Context, b *bag.Bag, experimentID int64) ([]Run, error) {
+	return runs(ctx, b, "experiment_id = ?", experimentID)
+}
+
+// GetRun returns one run.
+func GetRun(ctx context.Context, b *bag.Bag, id int64) (*Run, error) {
+	rs, err := runs(ctx, b, "id = ?", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(rs) == 0 {
+		return nil, ErrNotFound
+	}
+	return &rs[0], nil
+}
+
+func runs(ctx context.Context, b *bag.Bag, where string, arg any) ([]Run, error) {
 	rows, err := b.R.QueryContext(ctx, `SELECT id, experiment_id, version_id, COALESCE(workflow_id, 0), workflow_name, request,
-		dims, prompts, done, failed, images, status, error, failures, job_id, created_at, COALESCE(finished_at, 0)
-		FROM generation_runs WHERE experiment_id = ? ORDER BY id DESC`, experimentID)
+		dims, prompts, done, failed, images, status, error, failures, job_id, created_at, COALESCE(finished_at, 0),
+		CASE WHEN seed_key != '' AND status != 'running' THEN json_array_length(todo) + json_array_length(failures) ELSE 0 END
+		FROM generation_runs WHERE `+where+` ORDER BY id DESC`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +540,7 @@ func ListRuns(ctx context.Context, b *bag.Bag, experimentID int64) ([]Run, error
 		var r Run
 		var req, dims, failures string
 		if err := rows.Scan(&r.ID, &r.ExperimentID, &r.VersionID, &r.WorkflowID, &r.WorkflowName, &req, &dims, &r.Prompts,
-			&r.Done, &r.Failed, &r.Images, &r.Status, &r.Error, &failures, &r.JobID, &r.CreatedAt, &r.FinishedAt); err != nil {
+			&r.Done, &r.Failed, &r.Images, &r.Status, &r.Error, &failures, &r.JobID, &r.CreatedAt, &r.FinishedAt, &r.Missing); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(req), &r.Request)

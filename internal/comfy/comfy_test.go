@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -431,6 +432,102 @@ func TestRunner(t *testing.T) {
 	}
 	srv.Fail = ""
 	time.Sleep(100 * time.Millisecond)
+}
+
+func TestRunnerOutages(t *testing.T) {
+	srv := comfytest.New()
+	defer srv.Close()
+	ctx := context.Background()
+	w, sw := parse(t, comfytest.Workflow), parse(t, comfytest.SaveImageWorkflow)
+	r := &comfy.Runner{Client: comfy.New(srv.URL), RetryWait: time.Millisecond, Poll: 300 * time.Millisecond}
+	var mu sync.Mutex
+	hits := map[string]int{}
+	fail := func(path string, after bool, times, status int) {
+		mu.Lock()
+		defer mu.Unlock()
+		hits = map[string]int{}
+		srv.Intercept = func(req *http.Request, a bool) int {
+			mu.Lock()
+			defer mu.Unlock()
+			if a != after || !strings.HasPrefix(req.URL.Path, path) {
+				return 0
+			}
+			if hits[path]++; hits[path] > times {
+				return 0
+			}
+			return status
+		}
+	}
+	// A proxy's bad moment is waited out, wherever it falls.
+	for _, path := range []string{"/prompt", "/view"} {
+		fail(path, false, 2, 502)
+		rec := newRecorder()
+		if err := r.Run(ctx, prompts(t, sw, seed(1), seed(2), seed(3)), rec.events()); err != nil || len(rec.errs) != 0 || len(rec.images) != 3 {
+			t.Errorf("%s: %v %v", path, err, rec.errs)
+		}
+	}
+	// ComfyUI got the prompt, but its answer was lost: it is not sent twice.
+	before := len(srv.Received())
+	fail("/prompt", true, 1, 502)
+	rec := newRecorder()
+	if err := r.Run(ctx, prompts(t, w, seed(31), seed(32)), rec.events()); err != nil || len(rec.errs) != 0 || len(rec.images[0]) != 1 {
+		t.Errorf("lost answer: %v %v", err, rec.errs)
+	}
+	if n := len(srv.Received()) - before; n != 2 {
+		t.Errorf("2 prompts were sent %d times", n)
+	}
+	// One that stays away ends the run.
+	fail("/prompt", false, 1000, 503)
+	if err := r.Run(ctx, prompts(t, w, seed(41)), newRecorder().events()); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("outage: %v", err)
+	}
+	// An image that cannot be downloaded fails its own prompt.
+	fail("/view", false, 1, 404)
+	rec = newRecorder()
+	if err := r.Run(ctx, prompts(t, sw, seed(51), seed(52)), rec.events()); err != nil || len(rec.errs) != 1 || len(rec.images[1]) != 1 || len(rec.done) != 2 {
+		t.Errorf("lost image: %v %v, done %v", err, rec.errs, rec.done)
+	}
+}
+
+// A sweep goes on past values that do not work.
+func TestRunnerSkipsHopelessSettings(t *testing.T) {
+	srv := comfytest.New()
+	defer srv.Close()
+	ctx := context.Background()
+	w := parse(t, comfytest.Workflow)
+	var sets [][]comfy.Applied
+	for _, m := range []string{"missing.safetensors", "gone.safetensors", comfytest.Models[0]} {
+		for s := range 5 {
+			sets = append(sets, append(seed(float64(100+s)), comfy.Applied{Node: "Checkpoint", Input: "ckpt_name", Value: m}))
+		}
+	}
+	r := &comfy.Runner{Client: comfy.New(srv.URL), Group: func(i int) int { return i / 5 }}
+	rec := newRecorder()
+	if err := r.Run(ctx, prompts(t, w, sets...), rec.events()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.done) != 15 || len(rec.errs) != 10 || len(rec.images) != 5 {
+		t.Errorf("done %d, failed %d, made %d", len(rec.done), len(rec.errs), len(rec.images))
+	}
+	if e := rec.errs[4]; e == nil || !strings.Contains(e.Error(), "skipped") || !strings.Contains(e.Error(), "missing.safetensors") {
+		t.Errorf("skipped prompt: %v", e)
+	}
+	// When nothing works the run says so.
+	rec = newRecorder()
+	if err := r.Run(ctx, prompts(t, w, sets[:10]...), rec.events()); err == nil || !strings.Contains(err.Error(), "gone.safetensors") {
+		t.Errorf("nothing worked: %v", err)
+	}
+	// Failing while running stops a sweep in the end.
+	srv.Fail = "VAEDecode"
+	r.Group = func(i int) int { return i }
+	sets = nil
+	for s := range 30 {
+		sets = append(sets, seed(float64(s)))
+	}
+	rec = newRecorder()
+	if err := r.Run(ctx, prompts(t, w, sets...), rec.events()); err == nil || len(rec.done) != 10 {
+		t.Errorf("%v after %d prompts", err, len(rec.done))
+	}
 }
 
 func TestRunnerCancel(t *testing.T) {

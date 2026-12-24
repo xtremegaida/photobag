@@ -12,7 +12,7 @@ import {
   Text,
   Tooltip,
 } from "@mantine/core";
-import { IconAlertTriangle, IconArrowBackUp } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowBackUp, IconPlayerPlay } from "@tabler/icons-react";
 import { type MouseEvent, type ReactNode, useMemo, useRef } from "react";
 import { generationThumb } from "../../api/generate";
 import type { Generation, GenerationFailure, GenerationRun, GenerateRequest } from "../../api/types";
@@ -82,6 +82,11 @@ function dimsText(run: GenerationRun): string {
   return run.dims.map((d) => `${inputLabel(d)} (${d.values.length})`).join(" × ");
 }
 
+function missingText(run: GenerationRun): string {
+  const unreached = run.missing - run.failures.length;
+  return [run.failures.length ? `${run.failures.length} failed` : "", unreached > 0 ? `${unreached} not reached` : ""].filter(Boolean).join(", ");
+}
+
 const statusColor: Record<string, string> = { running: "blue", done: "teal", failed: "red", cancelled: "orange" };
 
 function RunSection({
@@ -93,6 +98,7 @@ function RunSection({
   onSelect,
   onSelectRun,
   onUse,
+  onFinish,
 }: {
   run: GenerationRun;
   images: Generation[];
@@ -102,6 +108,8 @@ function RunSection({
   onSelect: (id: number, e: MouseEvent | { shiftKey: boolean }) => void;
   onSelectRun: (ids: number[]) => void;
   onUse: (r: GenerateRequest) => void;
+  /** Unset while the experiment is generating. */
+  onFinish?: (run: GenerationRun) => void;
 }) {
   const layout = gridLayout(run.dims, run.request.count || 1);
   const byCell = useMemo(() => {
@@ -148,6 +156,19 @@ function RunSection({
               <Button size="compact-xs" variant="subtle" onClick={() => onSelectRun(held)}>
                 Select all
               </Button>
+            )}
+            {run.missing > 0 && (
+              <Tooltip label={`Make what is missing: ${missingText(run)}`}>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  leftSection={<IconPlayerPlay size={14} />}
+                  disabled={!onFinish}
+                  onClick={() => onFinish?.(run)}
+                >
+                  Finish
+                </Button>
+              </Tooltip>
             )}
             <Tooltip label="Load this run's settings into the form">
               <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => onUse(run.request)}>
@@ -240,6 +261,7 @@ export function Results({
   onSelected,
   onOpen,
   onUse,
+  onFinish,
   selectionBar,
 }: {
   /** Replaces the toolbar's left side while images are selected. */
@@ -254,6 +276,8 @@ export function Results({
   onSelected: (s: Set<number>) => void;
   onOpen: (id: number) => void;
   onUse: (r: GenerateRequest) => void;
+  /** Makes a run's missing images; unset while the experiment is generating. */
+  onFinish?: (run: GenerationRun) => void;
 }) {
   const anchor = useRef<number | null>(null);
   const byRun = useMemo(() => {
@@ -315,6 +339,7 @@ export function Results({
           onSelect={onSelect}
           onSelectRun={(ids) => onSelected(new Set([...selected, ...ids]))}
           onUse={onUse}
+          onFinish={onFinish}
         />
       ))}
       {orphans.length > 0 && (
