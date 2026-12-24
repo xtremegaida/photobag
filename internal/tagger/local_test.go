@@ -165,11 +165,12 @@ func TestLocal(t *testing.T) {
 	if st := l.Status(); st.State != "stopped" {
 		t.Fatalf("after Stop: %+v", st)
 	}
-	l.IdleTimeout = 200 * time.Millisecond
-	if _, err := l.Tag(ctx, []byte("jpeg"), Options{}); err != nil {
+	idle := &Local{Dir: l.Dir, OnChange: l.OnChange, IdleTimeout: 200 * time.Millisecond}
+	defer idle.Close()
+	if _, err := idle.Tag(ctx, []byte("jpeg"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return l.Status().State == "stopped" })
+	waitFor(t, func() bool { return idle.Status().State == "stopped" })
 	if changes.Load() < 6 {
 		t.Errorf("only %d change notifications", changes.Load())
 	}

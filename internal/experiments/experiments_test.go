@@ -277,6 +277,7 @@ func TestResume(t *testing.T) {
 	bg := context.Background()
 	srv := comfytest.New()
 	defer srv.Close()
+	srv.StepDelay = 3 * time.Millisecond
 	client := comfy.New(srv.URL)
 	wf, _ := experiments.SaveWorkflow(bg, b, 0, experiments.WorkflowChange{Name: ptr("T2I"), JSON: ptr(comfytest.Workflow)})
 	exp, _ := experiments.SaveExperiment(bg, b, 0, experiments.ExperimentChange{Name: ptr("E")})
@@ -306,7 +307,6 @@ func TestResume(t *testing.T) {
 	comfytest.Models = models
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
-	srv.StepDelay = 5 * time.Millisecond
 	o := opts()
 	images := 0
 	o.OnImage = func() {
@@ -336,7 +336,6 @@ func TestResume(t *testing.T) {
 
 	// With the model there, the rest is made.
 	comfytest.Models = append(slices.Clone(models), "later.safetensors")
-	srv.StepDelay = 0
 	var last experiments.Progress
 	res, err := experiments.Resume(bg, b, run.ID, opts(), func(p experiments.Progress) { last = p })
 	if err != nil || res.Images != 6 || res.Failed != 0 || last.Done != 6 || last.Prompts != 6 {

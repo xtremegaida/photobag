@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces its run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Web dependencies
+        run: npm ci
+        working-directory: web
+      - name: Generated API types are up to date
+        shell: bash
+        run: |
+          go run github.com/gzuidhof/tygo@v0.2.21 generate
+          git diff --exit-code -- web/src/api/gen
+      - name: Go code is formatted
+        if: matrix.os == 'ubuntu-latest'
+        run: test -z "$(gofmt -l cmd internal scripts)" || { gofmt -d cmd internal scripts; exit 1; }
+      - name: Web checks
+        working-directory: web
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+      - name: Go vet
+        run: go vet ./...
+      - name: Go tests
+        if: matrix.os != 'ubuntu-latest'
+        run: go test ./...
+      - name: Go tests with the race detector
+        if: matrix.os == 'ubuntu-latest'
+        run: go test -race -timeout 20m ./...
+      - name: Cross-compile
+        if: matrix.os == 'ubuntu-latest'
+        run: node scripts/build.mjs --skip-web
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: photobag-binaries
+          path: dist/
