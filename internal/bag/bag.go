@@ -209,7 +209,8 @@ func (b *Bag) init(opts Options) error {
 			}
 			b.log.Info("backing up bag before schema migration", "to", dest)
 			if _, err := b.W.ExecContext(ctx, "VACUUM INTO ?", dest); err != nil {
-				return fmt.Errorf("pre-migration backup: %w", err)
+				os.Remove(dest) // what there is of it
+				return fmt.Errorf("could not make the safety copy before upgrading the bag (%w); free some space, or start with --no-migration-backup", err)
 			}
 			if err := Reidentify(ctx, dest); err != nil {
 				return fmt.Errorf("pre-migration backup: %w", err)

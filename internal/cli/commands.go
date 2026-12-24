@@ -229,6 +229,48 @@ func backupCmd(g *globals) *cobra.Command {
 	}
 }
 
+func verifyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "verify <bag-or-backup>",
+		Short: "Check a bag or a backup for damage, without changing it",
+		Long: `Check a bag or a backup for damage, without changing it.
+
+Reads the whole file: the database's structure, and every image and file,
+which are compared with the hashes they were stored under. The exit status is
+1 when anything is wrong.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			ctx, stop := signalContext()
+			defer stop()
+			st := newStatus()
+			rep, err := backup.Verify(ctx, args[0], func(p backup.VerifyProgress) {
+				if p.Total > 0 {
+					st.update(false, "%s: %d of %d", p.Phase, p.Done, p.Total)
+				} else {
+					st.update(true, "%s…", p.Phase)
+				}
+			})
+			st.done()
+			if err != nil {
+				return err
+			}
+			for _, p := range rep.Problems {
+				fmt.Println("-", p)
+			}
+			if rep.More > 0 {
+				fmt.Printf("…and %d more\n", rep.More)
+			}
+			fmt.Printf("%s: %d images, %d originals and %d files read (%s)\n", rep.Path, rep.Images, rep.Originals, rep.Files, humanBytes(rep.Bytes))
+			if !rep.OK() {
+				return fmt.Errorf("%d problems found", len(rep.Problems)+rep.More)
+			}
+			fmt.Println("No damage found.")
+			return nil
+		},
+	}
+}
+
 func compactCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "compact <bag>",

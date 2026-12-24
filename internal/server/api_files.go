@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -342,11 +343,33 @@ func (s *Server) zipFiles(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	w.Header().Set("Cache-Control", "no-store")
-	if err := files.WriteZip(ctx, s.b, ids, w); err != nil {
-		// The status has gone out; all that is left is to cut the zip short.
+	out := &countingWriter{w: w}
+	if err := files.WriteZip(ctx, s.b, ids, out); err != nil {
+		if out.n == 0 {
+			for _, h := range []string{"Content-Type", "Content-Disposition", "Cache-Control"} {
+				w.Header().Del(h)
+			}
+			return err
+		}
+		// The status has gone out. Breaking the connection is what tells the
+		// browser that the download failed; ending normally would leave a
+		// broken zip that looks finished.
 		s.log.Warn("zip download failed", "err", err)
+		panic(http.ErrAbortHandler)
 	}
 	return nil
+}
+
+// countingWriter counts the bytes that went out.
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func (s *Server) startFilesImport(w http.ResponseWriter, r *http.Request) error {

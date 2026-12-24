@@ -417,6 +417,8 @@ receives the images over ComfyUI's websocket.
 - **Backup:** `VACUUM INTO` writes a compacted, standalone copy.
   - In the UI you can download it or save it to a path on the machine.
   - It never overwrites an existing file, and checks free disk space first.
+  - `photobag verify` reads a bag or a backup in full and compares every image
+    and file with its hash, so you know a backup is good before you need it.
 
 ## Command line
 
@@ -432,6 +434,7 @@ photobag tagger  install [--download-model] [--device auto|cuda|cpu] [--model RE
 photobag files   ls <bag> [path] [-r] | import <bag> <file-or-folder> [--to path] [--replace | --skip-existing]
                  | export <bag> <folder> [--from path] [--overwrite | --skip-existing]
 photobag backup  <bag> <file-or-folder>
+photobag verify  <bag-or-backup>
 photobag compact <bag>
 photobag refresh <bag>
 photobag thumbnails <bag> [stored|on-demand]
@@ -464,6 +467,8 @@ thumbnails, or changes it (see below).
   - On network drives PhotoBag switches to a rollback journal with exclusive
     locking automatically.
   - Prefer **Backup** over copying the file while PhotoBag is running.
+- **Compacting** rebuilds the file. While it runs it needs about twice the
+  bag's size in free space beside the bag; it checks first.
 - **Concurrency:** another process, such as a CLI import, can write to a bag
   while `serve` is running. The UI notices and refreshes.
 - **Thumbnails:** a per-bag choice between space and speed, on the Backup page

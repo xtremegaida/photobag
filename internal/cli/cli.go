@@ -54,7 +54,7 @@ Point any command at a bag file; it is created if it does not exist.`,
 	root.PersistentFlags().BoolVarP(&g.verbose, "verbose", "v", false, "verbose logging")
 
 	root.AddCommand(
-		serveCmd(g), importCmd(g), exportCmd(g), backupCmd(g),
+		serveCmd(g), importCmd(g), exportCmd(g), backupCmd(g), verifyCmd(),
 		dedupCmd(g), analyzeCmd(g), taggerCmd(), filesCmd(g), infoCmd(g), compactCmd(g), refreshCmd(g), thumbnailsCmd(g),
 	)
 	if err := root.Execute(); err != nil {

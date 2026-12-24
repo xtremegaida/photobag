@@ -37,7 +37,7 @@ func checkSpace(ctx context.Context, b *bag.Bag, dest string) error {
 	if err != nil {
 		return err
 	}
-	free, err := sysutil.DiskFree(filepath.Dir(dest))
+	free, err := diskFree(filepath.Dir(dest))
 	if err != nil {
 		return nil // unknown: let SQLite report a full disk
 	}
@@ -119,6 +119,42 @@ func CleanStale(bagPath string) {
 	}
 }
 
+// Replaced in tests.
+var (
+	diskFree   = sysutil.DiskFree
+	sameVolume = sysutil.SameVolume
+)
+
+// compactTemp chooses the folder for the rebuilt copy that VACUUM makes
+// before writing it over the bag, or fails when it cannot fit anywhere.
+//
+// SQLite puts that copy in the system's temporary folder, often on a small
+// drive, and then needs as much again beside the bag for the journal. So
+// the copy goes beside the bag too when there is room for both, and to the
+// temporary folder ("") only when that is on another drive with room.
+func compactTemp(s bag.FileStats, dir, temp string) (string, error) {
+	const margin = 64 << 20
+	used := s.SizeBytes - s.FreeBytes
+	rebuilt := used + used/20 + margin
+	journal := rebuilt // WAL: the new pages
+	if s.JournalMode != bag.JournalWAL {
+		journal = s.SizeBytes + margin // the old pages, to roll back to
+	}
+	free, err := diskFree(dir)
+	if err != nil {
+		return "", nil // unknown: let SQLite report a full disk
+	}
+	if free >= uint64(rebuilt+journal) {
+		return dir, nil
+	}
+	if tempFree, err := diskFree(temp); err == nil && !sameVolume(dir, temp) &&
+		free >= uint64(journal) && tempFree >= uint64(rebuilt) {
+		return "", nil
+	}
+	return "", fmt.Errorf("not enough free space to compact the bag: it takes about %d MB beside the bag while it runs, %d MB available",
+		(rebuilt+journal)>>20, free>>20)
+}
+
 // Compact rebuilds the bag in place (VACUUM), reclaiming free pages.
 func Compact(ctx context.Context, b *bag.Bag) (before, after int64, err error) {
 	s, err := b.Stats(ctx)
@@ -126,8 +162,19 @@ func Compact(ctx context.Context, b *bag.Bag) (before, after int64, err error) {
 		return 0, 0, err
 	}
 	before = s.SizeBytes
-	if err := checkSpace(ctx, b, b.Path); err != nil {
+	temp, err := compactTemp(s, filepath.Dir(b.Path), os.TempDir())
+	if err != nil {
 		return before, before, err
+	}
+	setTemp := func(dir string) error {
+		_, err := b.W.ExecContext(context.WithoutCancel(ctx), "PRAGMA temp_store_directory = '"+strings.ReplaceAll(dir, "'", "''")+"'")
+		return err
+	}
+	if temp != "" {
+		if err := setTemp(temp); err != nil {
+			return before, before, err
+		}
+		defer setTemp("")
 	}
 	if _, err := b.W.ExecContext(ctx, "VACUUM"); err != nil {
 		return before, before, err
